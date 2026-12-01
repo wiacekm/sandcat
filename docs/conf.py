@@ -75,7 +75,6 @@ exclude_patterns = [
     "**/node_modules/**",
     "_templates",
     "examples/**",
-    "superpowers/**",
     "requirements.txt",
     "README.md",
 ]
