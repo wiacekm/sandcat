@@ -272,12 +272,146 @@ teardown() {
 	assert_success
 }
 
-@test "netbird_up_enroll uses a setup-key file and a timeout" {
-	run awk '/^netbird_up_enroll\(\)/,/^}/' "$SCRIPT"
+@test "netbird_up_enroll pins the DNS resolver when mitmproxy asks for one" {
+	local log="$BATS_TEST_TMPDIR/up-args"
+	export NB_SETUP_KEY="setup-key"
+	export NETBIRD_DNS_RESOLVER_ADDRESS="127.0.0.1:53"
+	timeout() { printf '%s\n' "$@" >"$log"; return 0; }
+
+	netbird_up_enroll wt0
+
+	run grep -F -- '--dns-resolver-address' "$log"
 	assert_success
-	assert_output --partial "--setup-key-file"
-	assert_output --partial "timeout"
-	refute_output --partial '--setup-key "${NB_SETUP_KEY}"'
+	run grep -F '127.0.0.1:53' "$log"
+	assert_success
+	unset -f timeout
+}
+
+@test "netbird_up_enroll does not pin DNS for peers that do not set the address" {
+	local log="$BATS_TEST_TMPDIR/up-args"
+	export NB_SETUP_KEY="setup-key"
+	unset NETBIRD_DNS_RESOLVER_ADDRESS
+	timeout() { printf '%s\n' "$@" >"$log"; return 0; }
+
+	netbird_up_enroll wt0
+
+	run grep -F -- '--dns-resolver-address' "$log"
+	assert_failure
+	unset -f timeout
+}
+
+@test "resolve management URL prefers the enrollment address over localhost" {
+	unset NB_MANAGEMENT_URL
+	printf '%s\n' '{"netbird_management_url":"http://localhost:33073","netbird_enrollment_management_url":"http://172.17.0.1:33073"}' \
+		>"$NETBIRD_SETTINGS_PATH"
+
+	netbird_resolve_management_url
+
+	[[ "$NB_MANAGEMENT_URL" == "http://172.17.0.1:33073" ]]
+}
+
+@test "resolve management URL fails when the only server is loopback" {
+	unset NB_MANAGEMENT_URL
+	printf '%s\n' '{"netbird_management_url":"http://127.0.0.1:33073"}' >"$NETBIRD_SETTINGS_PATH"
+
+	netbird_resolve_management_url && return 1
+	[[ -z "${NB_MANAGEMENT_URL:-}" ]]
+}
+
+@test "resolve management URL replaces a loopback environment URL with the enrollment URL" {
+	export NB_MANAGEMENT_URL="http://localhost:33073"
+	printf '%s\n' '{"netbird_management_url":"http://localhost:33073","netbird_enrollment_management_url":"http://172.17.0.1:33073"}' \
+		>"$NETBIRD_SETTINGS_PATH"
+
+	netbird_resolve_management_url
+
+	[[ "$NB_MANAGEMENT_URL" == "http://172.17.0.1:33073" ]]
+}
+
+@test "start does not rewrite the profile or enroll when the only server is loopback" {
+	local profile="$NETBIRD_STATE_ROOT/default.json"
+	unset NB_MANAGEMENT_URL
+	mkdir -p "$NETBIRD_STATE_ROOT"
+	printf '%s\n' '{"ManagementURL":{"Scheme":"http","Host":"192.0.2.8:33073","Path":""},"PrivateKey":"keep-me"}' \
+		>"$profile"
+	printf '%s\n' '{"netbird_management_url":"http://localhost:33073"}' >"$NETBIRD_SETTINGS_PATH"
+	netbird() { return 0; }
+	ip() { return 0; }
+	iptables() { return 0; }
+	timeout() { echo up-called >"$BATS_TEST_TMPDIR/up-called"; return 0; }
+
+	run netbird_start wt0
+
+	assert_failure
+	[[ ! -e "$BATS_TEST_TMPDIR/up-called" ]]
+	run jq -r '.ManagementURL.Host' "$profile"
+	assert_success
+	assert_output "192.0.2.8:33073"
+	unset -f netbird ip iptables timeout
+}
+
+@test "resolve management URL keeps an address already passed by compose" {
+	export NB_MANAGEMENT_URL="https://from-env.example"
+	printf '%s\n' '{"netbird_enrollment_management_url":"http://172.17.0.1:33073"}' >"$NETBIRD_SETTINGS_PATH"
+
+	netbird_resolve_management_url
+
+	[[ "$NB_MANAGEMENT_URL" == "https://from-env.example" ]]
+}
+
+@test "netbird_up_enroll adds the default https port when the host has none" {
+	local log="$BATS_TEST_TMPDIR/up-args"
+	export NB_MANAGEMENT_URL="https://api.netbird.io"
+	export NB_SETUP_KEY="setup-key"
+	unset NETBIRD_DNS_RESOLVER_ADDRESS
+	unset NETBIRD_WG_PORT
+	timeout() { printf '%s\n' "$@" >"$log"; return 0; }
+
+	netbird_up_enroll wt0
+
+	run grep -F -x 'https://api.netbird.io:443' "$log"
+	assert_success
+	run grep -F -x 'https://api.netbird.io' "$log"
+	assert_failure
+	unset -f timeout
+}
+
+@test "netbird_up_enroll keeps a management URL that already has a port" {
+	local log="$BATS_TEST_TMPDIR/up-args"
+	export NB_MANAGEMENT_URL="http://172.17.0.1:33073"
+	export NB_SETUP_KEY="setup-key"
+	unset NETBIRD_DNS_RESOLVER_ADDRESS
+	unset NETBIRD_WG_PORT
+	timeout() { printf '%s\n' "$@" >"$log"; return 0; }
+
+	netbird_up_enroll wt0
+
+	run grep -F -x 'http://172.17.0.1:33073' "$log"
+	assert_success
+	unset -f timeout
+}
+
+@test "netbird_up_enroll leaves NB_SETUP_KEY set and omits the setup-key flag" {
+	local log="$BATS_TEST_TMPDIR/up-args"
+	export NB_SETUP_KEY="setup-key"
+	timeout() {
+		if [[ "${NB_SETUP_KEY:-}" == "setup-key" ]]; then
+			printf '%s\n' "$@" >"$log"
+		else
+			echo "missing-setup-key" >"$log"
+		fi
+		return 0
+	}
+
+	netbird_up_enroll wt0
+
+	run cat "$log"
+	assert_success
+	assert_output --partial "netbird"
+	refute_output --partial "missing-setup-key"
+	refute_output --partial "--setup-key"
+	[[ "$NB_SETUP_KEY" == "setup-key" ]]
+	unset -f timeout
 }
 
 @test "mitmproxy-init does not copy enrollment key into NB_SETUP_KEY with raw jq" {
@@ -357,7 +491,7 @@ teardown() {
 	run jq -c '{scheme:.ManagementURL.Scheme, host:.ManagementURL.Host, key:.PrivateKey}' \
 		"$NETBIRD_STATE_ROOT/default.json"
 	assert_success
-	assert_output '{"scheme":"https","host":"api.netbird.io","key":"keep-me"}'
+	assert_output '{"scheme":"https","host":"api.netbird.io:443","key":"keep-me"}'
 }
 
 @test "replacement does not delete when the management API is unreachable" {

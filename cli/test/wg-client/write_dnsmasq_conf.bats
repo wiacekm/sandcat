@@ -4,6 +4,7 @@ setup() {
 	load test_helper
 	DNS_CONF_FIXTURE="$BATS_TEST_TMPDIR/dns.conf"
 	DNSMASQ_OUT="$BATS_TEST_TMPDIR/dnsmasq.conf"
+	unset NETBIRD_DNS_DOMAIN MITMPROXY_WG_DNS
 }
 
 @test "write_dnsmasq_conf uses defaults and routes the search domain to Docker DNS" {
@@ -62,6 +63,30 @@ setup() {
 	assert_success
 	assert_line "server=1.1.1.1"
 	assert_line "server=8.8.8.8"
+}
+
+@test "write_dnsmasq_conf forwards the NetBird zone to mitmproxy WireGuard DNS" {
+	export NETBIRD_DNS_DOMAIN="netbird.selfhosted"
+	unset MITMPROXY_WG_DNS
+
+	write_dnsmasq_conf "$DNS_CONF_FIXTURE" "$DNSMASQ_OUT" myproj_default
+
+	run cat "$DNSMASQ_OUT"
+	assert_success
+	assert_line "server=/netbird.selfhosted/10.0.0.53"
+	assert_line "server=/myproj_default/127.0.0.11"
+	assert_line "server=1.1.1.1"
+}
+
+@test "write_dnsmasq_conf leaves public DNS alone when NetBird is off" {
+	unset NETBIRD_DNS_DOMAIN
+
+	write_dnsmasq_conf "$DNS_CONF_FIXTURE" "$DNSMASQ_OUT"
+
+	run cat "$DNSMASQ_OUT"
+	assert_success
+	refute_output --partial "10.0.0.53"
+	refute_output --partial "server=/"
 }
 
 @test "write_dnsmasq_conf truncates an existing config file" {

@@ -32,6 +32,10 @@ proxy() {
 			echo "Proxy is not running. Start it first with: sandcat run or sandcat compose up -d" | error
 			return 1
 		fi
+		# Default matches compose-proxy.yml. NetBird replaces it with a random
+		# password stored on the mitmproxy-config volume. The stock entrypoint
+		# deletes that file on startup, so a missing file is the default and
+		# not a leftover from a previous --netbird run.
 		local password="mitmproxy"
 		local generated=""
 		generated=$(docker compose -f "$compose_file" exec -T mitmproxy \

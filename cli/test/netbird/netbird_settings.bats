@@ -267,6 +267,39 @@ path_without_yq() {
 	assert_failure
 }
 
+@test "enrollment URL stays when init selects the same management server" {
+	local settings="$HOME/.config/sandcat/settings.json"
+	printf '%s\n' '{"netbird_management_url":"http://localhost:33073","netbird_enrollment_management_url":"http://192.168.5.2:33073"}' \
+		>"$settings"
+
+	netbird_clear_enrollment_url_unless_same_server "$settings" "http://localhost:33073"
+
+	run yq -r '.netbird_enrollment_management_url' "$settings"
+	assert_output "http://192.168.5.2:33073"
+}
+
+@test "enrollment URL is cleared when the management server changes" {
+	local settings="$HOME/.config/sandcat/settings.json"
+	printf '%s\n' '{"netbird_management_url":"http://localhost:33073","netbird_enrollment_management_url":"http://192.168.5.2:33073"}' \
+		>"$settings"
+
+	netbird_clear_enrollment_url_unless_same_server "$settings" "https://other.example"
+
+	run yq -r '.netbird_enrollment_management_url' "$settings"
+	assert_output "null"
+}
+
+@test "enrollment URL is cleared when cloud is chosen" {
+	local settings="$HOME/.config/sandcat/settings.json"
+	printf '%s\n' '{"netbird_management_url":"http://localhost:33073","netbird_enrollment_management_url":"http://192.168.5.2:33073"}' \
+		>"$settings"
+
+	netbird_clear_enrollment_url_unless_same_server "$settings" ""
+
+	run yq -r '.netbird_enrollment_management_url' "$settings"
+	assert_output "null"
+}
+
 @test "netbird_read_setting uses SANDCAT_PROJECT_ROOT instead of PWD" {
 	local other="$BATS_TEST_TMPDIR/other-project"
 	mkdir -p "$other/.sandcat" "$HOME/.config/sandcat"

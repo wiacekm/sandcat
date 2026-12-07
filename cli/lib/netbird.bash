@@ -303,14 +303,33 @@ netbird_enrollment_management_url_from() {
 	printf '%s' "$management_url"
 }
 
-# Drop a saved enrollment URL. init calls this whenever it picks a management
-# server, so a later cloud or different-server run does not keep enrolling
-# against the previous one. The localhost prompt writes a new value after this.
+# Drop a saved enrollment URL. Callers use
+# netbird_clear_enrollment_url_unless_same_server so a hand-set address for
+# the current server survives a later init.
 netbird_clear_enrollment_management_url() {
 	local settings_file=$1
 	[[ -f "$settings_file" && ! -L "$settings_file" ]] || return 0
 	require yq || return 1
 	yq -i -o json 'del(.netbird_enrollment_management_url)' "$settings_file"
+}
+
+# Clear the enrollment URL when the selected management server is not the one
+# it was written for. An empty selection is cloud and always clears. The same
+# URL keeps a hand-set enrollment address (docs/examples/netbird-server).
+# Compare before persisting the new management URL.
+# Args:
+#   $1 - settings.json path
+#   $2 - selected management URL (empty means cloud)
+netbird_clear_enrollment_url_unless_same_server() {
+	local settings_file=$1
+	local selected_url=${2-}
+	local current=""
+	[[ -f "$settings_file" && ! -L "$settings_file" ]] || return 0
+	current=$(yq -r '.netbird_management_url // ""' "$settings_file" 2>/dev/null || true)
+	[[ "$current" == "null" ]] && current=""
+	if [[ -z "$selected_url" || "$selected_url" != "$current" ]]; then
+		netbird_clear_enrollment_management_url "$settings_file"
+	fi
 }
 
 # Prints a literal IPv4 address of the Docker host that containers can dial,

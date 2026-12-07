@@ -153,11 +153,22 @@ teardown() {
 	assert_output "1"
 }
 
-@test "enable_netbird does not modify wg-client" {
+@test "enable_netbird gives wg-client the mesh DNS domain and no enrollment env" {
 	enable_netbird "$COMPOSE_FILE" "" "test-proxy"
 
-	run yq '(.services."wg-client".environment // "null")' "$COMPOSE_FILE"
-	assert_output "null"
+	run yq -r '.services."wg-client".environment[]' "$COMPOSE_FILE"
+	assert_output "NETBIRD_DNS_DOMAIN=netbird.selfhosted"
+}
+
+@test "enable_netbird copies a custom mesh domain to wg-client" {
+	yq -i '.services.mitmproxy.environment = ["NETBIRD_DNS_DOMAIN=mesh.example"]' "$COMPOSE_FILE"
+
+	enable_netbird "$COMPOSE_FILE" "" "test-proxy"
+
+	run yq -r '.services.mitmproxy.environment[] | select(test("^NETBIRD_DNS_DOMAIN="))' "$COMPOSE_FILE"
+	assert_output "NETBIRD_DNS_DOMAIN=mesh.example"
+	run yq -r '.services."wg-client".environment[] | select(test("^NETBIRD_DNS_DOMAIN="))' "$COMPOSE_FILE"
+	assert_output "NETBIRD_DNS_DOMAIN=mesh.example"
 }
 
 @test "enable_netbird adds NB_MANAGEMENT_URL when provided" {

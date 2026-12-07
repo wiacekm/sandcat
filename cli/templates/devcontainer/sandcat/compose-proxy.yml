@@ -56,10 +56,14 @@ services:
     # below). The mitmproxy-config volume persists across restarts, so a dns.conf
     # left by a previous run would satisfy the healthcheck immediately — letting
     # wg-client start and read outdated upstream DNS (e.g. after editing
-    # `dns_servers`) before the addon rewrites it. Wrap the image entrypoint (not
-    # the command) so docker-entrypoint.sh still sees `mitmweb` as $1 and drops
+    # `dns_servers`) before the addon rewrites it. Also delete web_password:
+    # NetBird's entrypoint stores a random mitmweb password in this volume, and
+    # init without --netbird restores --set web_password=mitmproxy without
+    # touching the volume. Leaving the file makes `sandcat proxy` print a
+    # password the UI no longer uses. Wrap the image entrypoint (not the
+    # command) so docker-entrypoint.sh still sees `mitmweb` as $1 and drops
     # privileges to the mitmproxy user.
-    entrypoint: ["/bin/sh", "-c", "chown -R mitmproxy:mitmproxy /mitmproxy-public && rm -f /home/mitmproxy/.mitmproxy/dns.conf /mitmproxy-public/mitmproxy-ca-cert.pem && (while [ ! -f /home/mitmproxy/.mitmproxy/mitmproxy-ca-cert.pem ]; do sleep 1; done; cp /home/mitmproxy/.mitmproxy/mitmproxy-ca-cert.pem /mitmproxy-public/mitmproxy-ca-cert.pem.tmp && mv /mitmproxy-public/mitmproxy-ca-cert.pem.tmp /mitmproxy-public/mitmproxy-ca-cert.pem) & exec docker-entrypoint.sh \"$@\"", "sh"]
+    entrypoint: ["/bin/sh", "-c", "chown -R mitmproxy:mitmproxy /mitmproxy-public && rm -f /home/mitmproxy/.mitmproxy/dns.conf /home/mitmproxy/.mitmproxy/web_password /mitmproxy-public/mitmproxy-ca-cert.pem && (while [ ! -f /home/mitmproxy/.mitmproxy/mitmproxy-ca-cert.pem ]; do sleep 1; done; cp /home/mitmproxy/.mitmproxy/mitmproxy-ca-cert.pem /mitmproxy-public/mitmproxy-ca-cert.pem.tmp && mv /mitmproxy-public/mitmproxy-ca-cert.pem.tmp /mitmproxy-public/mitmproxy-ca-cert.pem) & exec docker-entrypoint.sh \"$@\"", "sh"]
     # connection_strategy=lazy defers the upstream connection until a layer asks
     # for it. Without it mitmproxy dials the destination before next_layer runs,
     # so a flow the addon is about to deny has already sent a SYN — a signalling

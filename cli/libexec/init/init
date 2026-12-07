@@ -501,10 +501,10 @@ init() {
 				.netbird_api_token = (.netbird_api_token // "") |
 				.netbird_management_url = (.netbird_management_url // "")
 			' "$user_settings"
-			netbird_clear_enrollment_management_url "$user_settings"
 		fi
 
 		if [[ "$netbird_management_url_provided" == "true" ]]; then
+			netbird_clear_enrollment_url_unless_same_server "$user_settings" "$netbird_management_url"
 			persist_netbird_management_url "$user_settings" "$netbird_management_url"
 			if [[ "$init_prompted" == "true" ]]; then
 				maybe_prompt_enrollment_url "$user_settings" "$netbird_management_url"
@@ -534,6 +534,7 @@ init() {
 			case "$netbird_server_selection" in
 			cloud)
 				netbird_management_url=""
+				netbird_clear_enrollment_url_unless_same_server "$user_settings" ""
 				;;
 			existing)
 				while true; do
@@ -542,6 +543,7 @@ init() {
 						echo "URL is required" | error
 						continue
 					fi
+					netbird_clear_enrollment_url_unless_same_server "$user_settings" "$netbird_management_url"
 					persist_netbird_management_url "$user_settings" "$netbird_management_url"
 					maybe_prompt_enrollment_url "$user_settings" "$netbird_management_url"
 					break
@@ -551,6 +553,7 @@ init() {
 		else
 			# Fully flagged `--netbird` without `--netbird-management-url` is cloud.
 			netbird_management_url=""
+			netbird_clear_enrollment_url_unless_same_server "$user_settings" ""
 		fi
 
 		persist_netbird_management_url "$user_settings" "$netbird_management_url"

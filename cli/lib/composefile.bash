@@ -846,6 +846,21 @@ enable_netbird() {
 		yq -i 'del(.services."wg-client".environment)' "$compose_file"
 	fi
 
+	# wg-client's dnsmasq forwards this zone to mitmproxy's WireGuard DNS.
+	# Same value as the mitmproxy container, including a hand-set override.
+	local dns_domain
+	dns_domain=$(yq -r '[.services.mitmproxy.environment[] | select(test("^NETBIRD_DNS_DOMAIN="))][0] // ""' "$compose_file")
+	dns_domain="${dns_domain#NETBIRD_DNS_DOMAIN=}"
+	if [[ -n "$dns_domain" && "$dns_domain" != "null" ]]; then
+		dns_domain="$dns_domain" yq -i '
+			.services."wg-client".environment = (
+				((.services."wg-client".environment // [])
+					| map(select(test("^NETBIRD_DNS_DOMAIN=") | not)))
+				+ ["NETBIRD_DNS_DOMAIN=" + strenv(dns_domain)]
+			)
+		' "$compose_file"
+	fi
+
 
 	if [[ -n "$netbird_management_url" ]]; then
 		enrollment_url=$(netbird_enrollment_management_url_from "$netbird_management_url")
@@ -874,7 +889,7 @@ enable_netbird() {
 			echo "  NetBird would enroll against the cloud default (https://api.netbird.io) and reject a self-hosted setup key." | warning
 			echo "  Set netbird_enrollment_management_url to a container-reachable address in $(sct_home)/settings.json:" | warning
 			echo "    \"netbird_enrollment_management_url\": \"http://<docker-host-ip>:33073\"" | warning
-			echo "  Then re-run: sandcat init --netbird ..." | warning
+			echo "  Then re-run init with the same --netbird-management-url." | warning
 		fi
 	fi
 

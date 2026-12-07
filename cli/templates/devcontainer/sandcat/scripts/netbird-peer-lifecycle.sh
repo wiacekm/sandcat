@@ -155,10 +155,31 @@ netbird_local_state_present() {
 	return 1
 }
 
+# 0.72 dials url.URL.Host as a raw TCP address, so a host without a port fails
+# with "missing port in address". Default ports are written explicitly.
+netbird_url_with_explicit_port() {
+	local url=$1
+	local scheme host path
+	[[ "$url" =~ ^(https?)://([^/?#]+)([^?#]*) ]] || return 1
+	scheme="${BASH_REMATCH[1]}"
+	host="${BASH_REMATCH[2]}"
+	path="${BASH_REMATCH[3]}"
+	if [[ "$host" != *:* ]]; then
+		if [[ "$scheme" == "https" ]]; then
+			host="${host}:443"
+		else
+			host="${host}:80"
+		fi
+	fi
+	printf '%s://%s%s' "$scheme" "$host" "$path"
+}
+
 # Go encoding/json for net/url.URL (NetBird 0.72 Config.ManagementURL).
 netbird_go_url_json() {
 	local url=$1
-	[[ "$url" =~ ^(https?)://([^/?#]+)([^?#]*) ]] || return 1
+	local explicit
+	explicit=$(netbird_url_with_explicit_port "$url") || return 1
+	[[ "$explicit" =~ ^(https?)://([^/?#]+)([^?#]*) ]] || return 1
 	jq -nc --arg Scheme "${BASH_REMATCH[1]}" --arg Host "${BASH_REMATCH[2]}" --arg Path "${BASH_REMATCH[3]}" \
 		'{Scheme:$Scheme, Host:$Host, Path:$Path}'
 }
@@ -441,7 +462,58 @@ netbird_verify_host_management_reachable() {
 		curl -sf --max-time 5 "$check_url" >/dev/null
 }
 
+netbird_settings_string() {
+	local file=$1
+	local key=$2
+	local raw typ
+
+	raw=$(netbird_json_field "$file" "$key")
+	[[ "$raw" == "null" || -z "$raw" ]] && return 0
+	typ=$(printf '%s' "$raw" | jq -r 'type') || return 0
+	[[ "$typ" == "string" ]] || return 0
+	printf '%s' "$raw" | jq -r '.'
+}
+
+netbird_management_url_is_loopback() {
+	local url=$1
+	[[ "$url" =~ ^https?://(localhost|127\.0\.0\.1)([:/]|$) ]]
+}
+
+# Compose passes NB_MANAGEMENT_URL when init knew the server. A later edit to
+# user settings (mounted at /config/settings.json) still has to win when that
+# variable is empty or loopback: localhost is not dialable from the container,
+# so the enrollment URL is the one mitmproxy can reach. A non-loopback value
+# still wins. Loopback with no container-reachable URL fails closed so the
+# setup key is not sent to the cloud default.
+netbird_resolve_management_url() {
+	local settings_path="${NETBIRD_SETTINGS_PATH:-/config/settings.json}"
+	local from_env="${NB_MANAGEMENT_URL:-}"
+	local explicit management
+
+	if [[ -n "$from_env" ]] && ! netbird_management_url_is_loopback "$from_env"; then
+		return 0
+	fi
+
+	explicit=$(netbird_settings_string "$settings_path" netbird_enrollment_management_url)
+	if [[ -n "$explicit" ]]; then
+		export NB_MANAGEMENT_URL="$explicit"
+		return 0
+	fi
+
+	management=$(netbird_settings_string "$settings_path" netbird_management_url)
+	if [[ -n "$management" ]] && ! netbird_management_url_is_loopback "$management"; then
+		export NB_MANAGEMENT_URL="$management"
+		return 0
+	fi
+
+	if netbird_management_url_is_loopback "$from_env" || netbird_management_url_is_loopback "$management"; then
+		netbird_peer_log "Management URL is loopback and no container-reachable enrollment URL is set; refusing to enroll against the cloud default."
+		return 1
+	fi
+}
+
 netbird_export_service_env() {
+	netbird_resolve_management_url || return 1
 	local mgmt_url="${NB_MANAGEMENT_URL:-https://api.netbird.io}"
 	export NB_MANAGEMENT_URL="$mgmt_url"
 	if [[ -n "${NETBIRD_WG_PORT:-}" ]]; then
@@ -457,8 +529,9 @@ netbird_daemon_ready() {
 }
 
 ensure_netbird_service() {
+	netbird_resolve_management_url || return 1
 	netbird_prepare_local_management_profile
-	netbird_export_service_env
+	netbird_export_service_env || return 1
 	if netbird_daemon_ready; then
 		return 0
 	fi
@@ -471,33 +544,36 @@ ensure_netbird_service() {
 		netbird_daemon_ready
 }
 
-# Enroll without putting the setup key on argv. Bound by NETBIRD_UP_TIMEOUT.
+# Enroll without putting the setup key on argv. NetBird binds NB_SETUP_KEY to
+# --setup-key; 0.72 rejects the command when that env var and a setup-key flag
+# are both set, so the flag is omitted. Bound by NETBIRD_UP_TIMEOUT.
 netbird_up_enroll() {
 	local iface=$1
-	local keyfile rc
-	local old_umask
+	local rc
+	local mgmt_url dial_url
 	local -a up_args
-	old_umask=$(umask)
-	umask 077
-	keyfile=$(mktemp)
-	umask "$old_umask"
-	printf '%s' "${NB_SETUP_KEY}" >"$keyfile"
 
+	mgmt_url="${NB_MANAGEMENT_URL:-https://api.netbird.io}"
+	dial_url=$(netbird_url_with_explicit_port "$mgmt_url") || dial_url="$mgmt_url"
 	up_args=(
 		up
-		--setup-key-file "$keyfile"
-		--management-url "${NB_MANAGEMENT_URL:-https://api.netbird.io}"
+		--management-url "$dial_url"
 		--hostname "${NB_PEER_NAME}"
 		--interface-name "${iface}"
 	)
 	if [[ -n "${NETBIRD_WG_PORT:-}" ]]; then
 		up_args+=(--wireguard-port "${NETBIRD_WG_PORT}")
 	fi
+	# Pin the local resolver so mitmproxy can be told the address before this
+	# process rewrites resolv.conf. Unset for peers that do not need a fixed
+	# listener (proxy-peer, postgres-peer).
+	if [[ -n "${NETBIRD_DNS_RESOLVER_ADDRESS:-}" ]]; then
+		up_args+=(--dns-resolver-address "${NETBIRD_DNS_RESOLVER_ADDRESS}")
+	fi
 
 	netbird_peer_log "Enrolling NetBird peer on ${iface} as '${NB_PEER_NAME}'${NETBIRD_WG_PORT:+ (WG port ${NETBIRD_WG_PORT})}."
 	timeout "${NETBIRD_UP_TIMEOUT:-60}" netbird "${up_args[@]}"
 	rc=$?
-	rm -f "$keyfile"
 	if [[ "$rc" -ne 0 ]]; then
 		netbird_peer_log "netbird up failed for ${iface}."
 		return "$rc"
@@ -511,7 +587,7 @@ netbird_start() {
 
 	docker_gateway=$(ip -4 route show default dev eth0 2>/dev/null | awk '{print $3}')
 
-	ensure_netbird_service
+	ensure_netbird_service || return 1
 	configure_netbird_host_management_access "$docker_gateway"
 	netbird_verify_host_management_reachable
 	netbird_prepare_local_management_profile
@@ -519,7 +595,7 @@ netbird_start() {
 		&& grep -qE 'localhost|127\.0\.0\.1|\[::1\]' /var/lib/netbird/default.json 2>/dev/null; then
 		netbird down 2>/dev/null || true
 	fi
-	netbird_export_service_env
+	netbird_export_service_env || return 1
 
 	netbird_prepare_enroll_credentials || return 1
 	netbird_replace_same_name_peer_if_needed || return 1
@@ -550,9 +626,8 @@ netbird_supervise_daemon() {
 
 	while true; do
 		sleep "$backoff"
-		if ! netbird_daemon_ready; then
+		if ! netbird_daemon_ready && netbird_export_service_env; then
 			netbird_peer_log "NetBird service daemon not responding; restarting."
-			netbird_export_service_env
 			netbird service run --log-file console &
 			wait_until 15 1 \
 				"[${NETBIRD_PEER_LOG_PREFIX:-netbird}] Timed out waiting for NetBird service daemon" \

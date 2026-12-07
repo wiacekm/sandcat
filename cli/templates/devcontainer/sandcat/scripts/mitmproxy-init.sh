@@ -35,6 +35,11 @@ NETBIRD_IFACE="${NETBIRD_IFACE:-wt0}"
 # mitmweb/mitmdump fails with "Failed to bind UDP socket to 0.0.0.0:51820".
 NETBIRD_WG_PORT="${NETBIRD_WG_PORT:-51821}"
 NETBIRD_DNS_DOMAIN="${NETBIRD_DNS_DOMAIN:-netbird.selfhosted}"
+# NetBird otherwise picks a listener at runtime (mesh IP, 127.0.0.1, or
+# 127.0.0.153). mitmproxy reads resolv.conf once at start, and enrollment is
+# still in the background, so the address has to be known before `netbird up`.
+NETBIRD_DNS_RESOLVER_ADDRESS="${NETBIRD_DNS_RESOLVER_ADDRESS:-127.0.0.1:53}"
+export NETBIRD_DNS_RESOLVER_ADDRESS
 # Legacy peers file on the mitmproxy-config volume. wg-client still merges it
 # into dnsmasq. Mesh names must not be answered here, or dns_request rules
 # never see the lookup. publish_netbird_dns truncates a file left by an
@@ -118,6 +123,14 @@ install_upstream_ca_bundles() {
 # wt0 is in this netns and NetBird's default policy is all-to-all. mitmproxy
 # is a mesh client here: allow only replies to connections it initiated.
 # A port list would miss mitmproxy's userspace WireGuard (UDP 51820).
+#
+# NetBird 0.72 inserts `-I INPUT 1 -i wt0 -j ACCEPT` and the same for FORWARD
+# once any filter rule exists (acceptFilterRulesIptables). That ACCEPT sits
+# above a filter DROP, and a later `-C` still finds the DROP so it is not
+# moved. `--block-inbound` only withholds ACL accepts; it does not skip those
+# inserts. New wt0 packets are dropped in mangle PREROUTING, which runs before
+# filter and which that insert does not touch. The rule is put back at
+# position 1 on the after-up call.
 lockdown_wt0_ingress() {
     local iface="${1:-$NETBIRD_IFACE}"
     command -v iptables >/dev/null 2>&1 || return 0
@@ -130,6 +143,35 @@ lockdown_wt0_ingress() {
         || iptables -A INPUT -i "$iface" -j DROP
     iptables -C FORWARD -i "$iface" -j DROP 2>/dev/null \
         || iptables -I FORWARD -i "$iface" -j DROP
+    iptables -t mangle -D PREROUTING -i "$iface" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP 2>/dev/null \
+        || true
+    iptables -t mangle -I PREROUTING 1 -i "$iface" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP
+}
+
+# mitmproxy reads resolv.conf once at start. Enrollment has not rewritten it
+# yet, so point the resolver at the pinned NetBird listener. Queries sent to
+# 10.0.0.53 are the only ones that use this resolver.
+mitmproxy_child_args() {
+    local password=$1
+    shift
+    local -a cmd_args=()
+    local has_dns_resolver=0
+    while [[ $# -gt 0 ]]; do
+        if [[ "$1" == "--set" && "${2-}" == web_password=* ]]; then
+            cmd_args+=(--set "web_password=${password}")
+            shift 2
+            continue
+        fi
+        if [[ "$1" == "--set" && "${2-}" == dns_name_servers=* ]]; then
+            has_dns_resolver=1
+        fi
+        cmd_args+=("$1")
+        shift
+    done
+    if [[ "$has_dns_resolver" -eq 0 ]]; then
+        cmd_args+=(--set "dns_name_servers=${NETBIRD_DNS_RESOLVER_ADDRESS%%:*}")
+    fi
+    printf '%s\n' "${cmd_args[@]}"
 }
 
 ensure_mitmweb_password() {
@@ -206,15 +248,7 @@ main() {
     local password
     password=$(ensure_mitmweb_password)
     local -a cmd_args=()
-    while [[ $# -gt 0 ]]; do
-        if [[ "$1" == "--set" && "${2-}" == web_password=* ]]; then
-            cmd_args+=(--set "web_password=${password}")
-            shift 2
-            continue
-        fi
-        cmd_args+=("$1")
-        shift
-    done
+    mapfile -t cmd_args < <(mitmproxy_child_args "$password" "$@")
 
     maybe_start_netbird_mesh &
 

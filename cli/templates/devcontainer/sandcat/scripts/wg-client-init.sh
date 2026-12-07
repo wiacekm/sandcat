@@ -76,6 +76,10 @@ extract_search_domains() {
 # Write a dnsmasq config that splits DNS:
 #  - queries under any of the given search domains (the Docker compose project
 #    network) are forwarded to Docker's embedded DNS at 127.0.0.11,
+#  - when NETBIRD_DNS_DOMAIN is set, that zone is forwarded to mitmproxy's
+#    WireGuard DNS (MITMPROXY_WG_DNS, default 10.0.0.53). mitmproxy answers
+#    from its own resolver only for queries sent there; a mesh name sent to
+#    1.1.1.1 is NXDOMAIN even if a rule allows it,
 #  - everything else is forwarded to the upstream from dns.conf or defaults.
 #
 # Args:
@@ -105,6 +109,9 @@ write_dnsmasq_conf() {
         for d in "$@"; do
             printf 'server=/%s/127.0.0.11\n' "$d"
         done
+        if [[ -n "${NETBIRD_DNS_DOMAIN:-}" ]]; then
+            printf 'server=/%s/%s\n' "$NETBIRD_DNS_DOMAIN" "${MITMPROXY_WG_DNS:-10.0.0.53}"
+        fi
         local ns
         while IFS= read -r ns; do
             printf 'server=%s\n' "$ns"

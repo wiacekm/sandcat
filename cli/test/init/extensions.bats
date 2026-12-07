@@ -424,7 +424,7 @@ EOF
 		"$BATS_TEST_TMPDIR/sandcat/compose-proxy.yml")
 	[[ "$ep" == *"update-ca-certificates"* ]]
 	[[ "$ep" == *"/upstream-ca"* ]]
-	[[ "$ep" == *"rm -f /home/mitmproxy/.mitmproxy/dns.conf"* ]]
+	[[ "$ep" == *"rm -f /home/mitmproxy/.mitmproxy/dns.conf /home/mitmproxy/.mitmproxy/web_password"* ]]
 	[[ "$ep" == *"exec docker-entrypoint.sh"* ]]
 	# Regression guard (#25): the template's entrypoint also publishes the CA
 	# cert onto the agent-facing mitmproxy-public volume, and the healthcheck
