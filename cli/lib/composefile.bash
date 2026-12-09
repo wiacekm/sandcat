@@ -832,12 +832,18 @@ enable_netbird() {
 		.volumes."netbird-mitmproxy-state" = (.volumes."netbird-mitmproxy-state" // {})
 	' "$compose_file"
 
-	# Default mesh DNS domain unless the compose file already sets one.
-	local has_dns_domain
-	has_dns_domain=$(yq '[(.services.mitmproxy.environment // [])[] | select(test("^NETBIRD_DNS_DOMAIN="))] | length' "$compose_file")
-	if [[ "$has_dns_domain" -eq 0 ]]; then
-		yq -i '.services.mitmproxy.environment += ["NETBIRD_DNS_DOMAIN=netbird.selfhosted"]' "$compose_file"
-	fi
+	# Zone dnsmasq forwards to mitmproxy. Rewritten on every call so a stale
+	# netbird.selfhosted value cannot survive a switch to cloud, and a hand
+	# edit of the compose file cannot disagree with the user setting.
+	local dns_domain
+	dns_domain=$(netbird_mesh_dns_domain "$netbird_management_url")
+	dns_domain="$dns_domain" yq -i '
+		.services.mitmproxy.environment = (
+			((.services.mitmproxy.environment // [])
+				| map(select(test("^NETBIRD_DNS_DOMAIN=") | not)))
+			+ ["NETBIRD_DNS_DOMAIN=" + strenv(dns_domain)]
+		)
+	' "$compose_file"
 
 	# Remove an empty environment block left after stripping the last entries.
 	local wg_env_len
@@ -847,19 +853,13 @@ enable_netbird() {
 	fi
 
 	# wg-client's dnsmasq forwards this zone to mitmproxy's WireGuard DNS.
-	# Same value as the mitmproxy container, including a hand-set override.
-	local dns_domain
-	dns_domain=$(yq -r '[.services.mitmproxy.environment[] | select(test("^NETBIRD_DNS_DOMAIN="))][0] // ""' "$compose_file")
-	dns_domain="${dns_domain#NETBIRD_DNS_DOMAIN=}"
-	if [[ -n "$dns_domain" && "$dns_domain" != "null" ]]; then
-		dns_domain="$dns_domain" yq -i '
-			.services."wg-client".environment = (
-				((.services."wg-client".environment // [])
-					| map(select(test("^NETBIRD_DNS_DOMAIN=") | not)))
-				+ ["NETBIRD_DNS_DOMAIN=" + strenv(dns_domain)]
-			)
-		' "$compose_file"
-	fi
+	dns_domain="$dns_domain" yq -i '
+		.services."wg-client".environment = (
+			((.services."wg-client".environment // [])
+				| map(select(test("^NETBIRD_DNS_DOMAIN=") | not)))
+			+ ["NETBIRD_DNS_DOMAIN=" + strenv(dns_domain)]
+		)
+	' "$compose_file"
 
 
 	if [[ -n "$netbird_management_url" ]]; then

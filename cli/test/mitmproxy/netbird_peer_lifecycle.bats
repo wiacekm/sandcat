@@ -519,3 +519,45 @@ teardown() {
 	assert_success
 	assert_output '{"host":"192.0.2.1:33073","port":51821,"iface":"wt0","key":"keep-me"}'
 }
+
+@test "netbird_start shuts down without enrolling when lockdown fails" {
+	export NETBIRD_AFTER_UP=fail_lockdown
+	fail_lockdown() { return 1; }
+	netbird_up_enroll() { echo up-called; return 0; }
+	netbird_shutdown() { echo shutdown-called; }
+
+	run netbird_start wt0
+
+	assert_equal "$status" 2
+	refute_output --partial "up-called"
+	assert_output --partial "shutdown-called"
+}
+
+@test "netbird_start takes the mesh down when lockdown fails after enroll" {
+	export NETBIRD_AFTER_UP=fail_lockdown_after_up
+	calls=0
+	fail_lockdown_after_up() {
+		calls=$((calls + 1))
+		if [[ "$calls" -eq 1 ]]; then
+			return 0
+		fi
+		return 1
+	}
+	ensure_netbird_service() { return 0; }
+	configure_netbird_host_management_access() { return 0; }
+	netbird_verify_host_management_reachable() { return 0; }
+	netbird_prepare_local_management_profile() { return 0; }
+	netbird_export_service_env() { return 0; }
+	netbird_prepare_enroll_credentials() { return 0; }
+	netbird_replace_same_name_peer_if_needed() { return 0; }
+	netbird_up_enroll() { echo up-called; return 0; }
+	wait_until() { return 0; }
+	ip() { return 0; }
+	netbird_shutdown() { echo shutdown-called; }
+
+	run netbird_start wt0
+
+	assert_equal "$status" 2
+	assert_output --partial "up-called"
+	assert_output --partial "shutdown-called"
+}

@@ -131,6 +131,14 @@ path_without_yq() {
 	assert_output "http://192.168.1.10:33073"
 }
 
+@test "netbird_read_setting reads dns domain from user settings only" {
+	echo '{"netbird_dns_domain": "mesh.example"}' > "$HOME/.config/sandcat/settings.json"
+	echo '{"netbird_dns_domain": "com"}' > "$PROJECT_DIR/.sandcat/settings.json"
+
+	run netbird_read_setting netbird_dns_domain
+	assert_output "mesh.example"
+}
+
 @test "prepare_agent_sandcat_mount keeps the destination directory inode" {
 	echo '{"keep":"yes"}' > "$PROJECT_DIR/.sandcat/settings.json"
 	local dest="$BATS_TEST_TMPDIR/agent-sandcat"
@@ -272,7 +280,7 @@ path_without_yq() {
 	printf '%s\n' '{"netbird_management_url":"http://localhost:33073","netbird_enrollment_management_url":"http://192.168.5.2:33073"}' \
 		>"$settings"
 
-	netbird_clear_enrollment_url_unless_same_server "$settings" "http://localhost:33073"
+	netbird_clear_server_scoped_settings_unless_same_server "$settings" "http://localhost:33073"
 
 	run yq -r '.netbird_enrollment_management_url' "$settings"
 	assert_output "http://192.168.5.2:33073"
@@ -283,7 +291,7 @@ path_without_yq() {
 	printf '%s\n' '{"netbird_management_url":"http://localhost:33073","netbird_enrollment_management_url":"http://192.168.5.2:33073"}' \
 		>"$settings"
 
-	netbird_clear_enrollment_url_unless_same_server "$settings" "https://other.example"
+	netbird_clear_server_scoped_settings_unless_same_server "$settings" "https://other.example"
 
 	run yq -r '.netbird_enrollment_management_url' "$settings"
 	assert_output "null"
@@ -294,10 +302,72 @@ path_without_yq() {
 	printf '%s\n' '{"netbird_management_url":"http://localhost:33073","netbird_enrollment_management_url":"http://192.168.5.2:33073"}' \
 		>"$settings"
 
-	netbird_clear_enrollment_url_unless_same_server "$settings" ""
+	netbird_clear_server_scoped_settings_unless_same_server "$settings" ""
 
 	run yq -r '.netbird_enrollment_management_url' "$settings"
 	assert_output "null"
+}
+
+@test "dns domain stays when init selects the same management server" {
+	local settings="$HOME/.config/sandcat/settings.json"
+	printf '%s\n' '{"netbird_management_url":"http://localhost:33073","netbird_dns_domain":"mesh.example"}' \
+		>"$settings"
+
+	netbird_clear_server_scoped_settings_unless_same_server "$settings" "http://localhost:33073"
+
+	run yq -r '.netbird_dns_domain' "$settings"
+	assert_output "mesh.example"
+}
+
+@test "dns domain is cleared when the management server changes" {
+	local settings="$HOME/.config/sandcat/settings.json"
+	printf '%s\n' '{"netbird_management_url":"http://localhost:33073","netbird_dns_domain":"mesh.example"}' \
+		>"$settings"
+
+	netbird_clear_server_scoped_settings_unless_same_server "$settings" "https://other.example"
+
+	run yq -r '.netbird_dns_domain' "$settings"
+	assert_output "null"
+}
+
+@test "dns domain is cleared when cloud is chosen" {
+	local settings="$HOME/.config/sandcat/settings.json"
+	printf '%s\n' '{"netbird_management_url":"http://localhost:33073","netbird_dns_domain":"mesh.example"}' \
+		>"$settings"
+
+	netbird_clear_server_scoped_settings_unless_same_server "$settings" ""
+
+	run yq -r '.netbird_dns_domain' "$settings"
+	assert_output "null"
+}
+
+@test "netbird_mesh_dns_domain is netbird.cloud for an empty URL" {
+	run netbird_mesh_dns_domain ""
+	assert_success
+	assert_output "netbird.cloud"
+}
+
+@test "netbird_mesh_dns_domain is netbird.cloud for the cloud API" {
+	echo '{"netbird_dns_domain":"mesh.example"}' > "$HOME/.config/sandcat/settings.json"
+
+	run netbird_mesh_dns_domain "https://api.netbird.io"
+	assert_success
+	assert_output "netbird.cloud"
+}
+
+@test "netbird_mesh_dns_domain uses the user setting for a self-hosted URL" {
+	echo '{"netbird_dns_domain":"mesh.example"}' > "$HOME/.config/sandcat/settings.json"
+	echo '{"netbird_dns_domain":"com"}' > "$PROJECT_DIR/.sandcat/settings.json"
+
+	run netbird_mesh_dns_domain "https://netbird.example.com"
+	assert_success
+	assert_output "mesh.example"
+}
+
+@test "netbird_mesh_dns_domain defaults self-hosted servers to netbird.selfhosted" {
+	run netbird_mesh_dns_domain "https://netbird.example.com"
+	assert_success
+	assert_output "netbird.selfhosted"
 }
 
 @test "netbird_read_setting uses SANDCAT_PROJECT_ROOT instead of PWD" {

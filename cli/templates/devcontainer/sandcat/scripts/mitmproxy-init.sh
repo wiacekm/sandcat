@@ -38,6 +38,9 @@ NETBIRD_DNS_DOMAIN="${NETBIRD_DNS_DOMAIN:-netbird.selfhosted}"
 # NetBird otherwise picks a listener at runtime (mesh IP, 127.0.0.1, or
 # 127.0.0.153). mitmproxy reads resolv.conf once at start, and enrollment is
 # still in the background, so the address has to be known before `netbird up`.
+# mitmproxy queries dns_name_servers on port 53 and accepts an IPv4 address.
+# A non-53 port or an IPv6 value is rejected: NetBird would listen where
+# mitmproxy never queries.
 NETBIRD_DNS_RESOLVER_ADDRESS="${NETBIRD_DNS_RESOLVER_ADDRESS:-127.0.0.1:53}"
 export NETBIRD_DNS_RESOLVER_ADDRESS
 # Legacy peers file on the mitmproxy-config volume. wg-client still merges it
@@ -131,21 +134,49 @@ install_upstream_ca_bundles() {
 # inserts. New wt0 packets are dropped in mangle PREROUTING, which runs before
 # filter and which that insert does not touch. The rule is put back at
 # position 1 on the after-up call.
+# One family. NetBird inserts a filter ACCEPT at position 1 once any filter
+# rule exists, so the filter DROP does not hold. The mangle PREROUTING drop
+# runs first and is the rule that blocks a new wt0 packet.
+lockdown_wt0_family() {
+    local cmd=$1
+    local iface=$2
+    "$cmd" -C INPUT -i "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null \
+        || "$cmd" -I INPUT -i "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT \
+        || return 1
+    "$cmd" -C INPUT -i "$iface" -j DROP 2>/dev/null \
+        || "$cmd" -A INPUT -i "$iface" -j DROP \
+        || return 1
+    "$cmd" -C FORWARD -i "$iface" -j DROP 2>/dev/null \
+        || "$cmd" -I FORWARD -i "$iface" -j DROP \
+        || return 1
+    "$cmd" -t mangle -D PREROUTING -i "$iface" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP 2>/dev/null \
+        || true
+    "$cmd" -t mangle -I PREROUTING 1 -i "$iface" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP \
+        || return 1
+}
+
 lockdown_wt0_ingress() {
     local iface="${1:-$NETBIRD_IFACE}"
-    command -v iptables >/dev/null 2>&1 || return 0
     # Install before wt0 exists. iptables stores the interface name and
     # matches it once NetBird creates the device, so there is no open window
-    # between `netbird up` and this function.
-    iptables -C INPUT -i "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null \
-        || iptables -I INPUT -i "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-    iptables -C INPUT -i "$iface" -j DROP 2>/dev/null \
-        || iptables -A INPUT -i "$iface" -j DROP
-    iptables -C FORWARD -i "$iface" -j DROP 2>/dev/null \
-        || iptables -I FORWARD -i "$iface" -j DROP
-    iptables -t mangle -D PREROUTING -i "$iface" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP 2>/dev/null \
-        || true
-    iptables -t mangle -I PREROUTING 1 -i "$iface" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP
+    # between `netbird up` and this function. Missing binaries or a failed
+    # insert is a failure: the mesh must not come up without the drop.
+    command -v iptables >/dev/null 2>&1 || return 1
+    command -v ip6tables >/dev/null 2>&1 || return 1
+    lockdown_wt0_family iptables "$iface" || return 1
+    lockdown_wt0_family ip6tables "$iface" || return 1
+}
+
+# mitmproxy's dns_name_servers is an IPv4 address queried on port 53.
+# NETBIRD_DNS_RESOLVER_ADDRESS is also passed whole to netbird up, which
+# does honor a port. Reject a value the two sides would disagree on.
+netbird_require_dns_resolver_address() {
+    local addr="${NETBIRD_DNS_RESOLVER_ADDRESS:-}"
+    if [[ "$addr" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(:53)?$ ]]; then
+        return 0
+    fi
+    echo "[mitmproxy] NETBIRD_DNS_RESOLVER_ADDRESS must be an IPv4 address or IPv4:53 (mitmproxy queries port 53); got '${addr}'." >&2
+    return 1
 }
 
 # mitmproxy reads resolv.conf once at start. Enrollment has not rewritten it
@@ -185,12 +216,23 @@ ensure_mitmweb_password() {
     cat "$pwfile"
 }
 
+# Enrollment failure retries. A lockdown failure must not: the supervisor
+# would call netbird up again and leave wt0 up without the drop.
+start_mesh_supervisors() {
+    supervise_netbird_daemon "$NETBIRD_IFACE" &
+    supervise_netbird_dns_publish &
+}
+
 # Mesh enrollment must not block the L7 proxy (healthcheck / wg-client).
 maybe_start_netbird_mesh() {
     export NETBIRD_AFTER_UP=lockdown_wt0_ingress
     # Rules must be in place before netbird up creates wt0. The after-up
-    # hook installs them again; both calls are idempotent.
-    lockdown_wt0_ingress "$NETBIRD_IFACE"
+    # hook installs them again; both calls are idempotent. A failed install
+    # skips enrollment. The L7 proxy still starts.
+    if ! lockdown_wt0_ingress "$NETBIRD_IFACE"; then
+        echo "[mitmproxy] wt0 ingress lockdown failed; starting L7 proxy without mesh." >&2
+        return 0
+    fi
     local _settings_file="/config/settings.json"
     local _setup_key_from_compose=0
     [[ -n "${NB_SETUP_KEY:-}" ]] && _setup_key_from_compose=1
@@ -205,16 +247,18 @@ maybe_start_netbird_mesh() {
             echo "[mitmproxy] Loaded NB_SETUP_KEY from $_settings_file (compose did not pass it)." >&2
         fi
         echo "[mitmproxy] NB_SETUP_KEY is set (${#NB_SETUP_KEY} chars); enrolling NetBird mesh." >&2
-        if start_netbird "$NETBIRD_IFACE"; then
+        local rc=0
+        start_netbird "$NETBIRD_IFACE" || rc=$?
+        if [[ "$rc" -eq 0 ]]; then
             netbird_set_dns_label
             publish_netbird_dns 2>/dev/null || true
-            supervise_netbird_daemon "$NETBIRD_IFACE" &
-            supervise_netbird_dns_publish &
+            start_mesh_supervisors
+        elif [[ "$rc" -eq 2 ]]; then
+            echo "[mitmproxy] wt0 ingress lockdown failed; starting L7 proxy without mesh." >&2
         else
             echo "[mitmproxy] NetBird enrollment failed; starting L7 proxy without mesh." >&2
             echo "[mitmproxy] Check netbird_enrollment_key / NB_MANAGEMENT_URL, then recreate mitmproxy." >&2
-            supervise_netbird_daemon "$NETBIRD_IFACE" &
-            supervise_netbird_dns_publish &
+            start_mesh_supervisors
         fi
     else
         echo "[mitmproxy] NB_SETUP_KEY not set; starting without NetBird mesh." >&2
@@ -237,6 +281,7 @@ netbird_mitmproxy_cleanup() {
 }
 
 main() {
+    netbird_require_dns_resolver_address || exit 1
     # Stay PID 1 so SIGTERM can run netbird down. Enrollment stays in the
     # background so NetBird cannot stall mitmweb / wg-client.
     clear_mitmproxy_health_sentinels

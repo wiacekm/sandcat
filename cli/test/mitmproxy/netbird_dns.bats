@@ -131,19 +131,20 @@ JSON
 	mkdir -p "$BATS_TEST_TMPDIR/bin"
 	cat >"$BATS_TEST_TMPDIR/bin/iptables" <<EOF
 #!/bin/sh
-echo "\$*" >>"$log"
+echo "\$(basename "\$0") \$*" >>"$log"
 case "\$*" in
 	*-C*) exit 1 ;;
 esac
 exit 0
 EOF
+	cp "$BATS_TEST_TMPDIR/bin/iptables" "$BATS_TEST_TMPDIR/bin/ip6tables"
 	# unstub runs every program left in the mock bin. The function no longer
 	# calls ip; this stub only has to exit 0 so teardown is quiet.
 	cat >"$BATS_TEST_TMPDIR/bin/ip" <<'EOF'
 #!/bin/sh
 exit 0
 EOF
-	chmod +x "$BATS_TEST_TMPDIR/bin/iptables" "$BATS_TEST_TMPDIR/bin/ip"
+	chmod +x "$BATS_TEST_TMPDIR/bin/iptables" "$BATS_TEST_TMPDIR/bin/ip6tables" "$BATS_TEST_TMPDIR/bin/ip"
 	PATH="$BATS_TEST_TMPDIR/bin:$PATH" lockdown_wt0_ingress wt0
 
 	run grep -F 'INPUT -i wt0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT' "$log"
@@ -154,6 +155,90 @@ EOF
 	assert_success
 	run grep -F 'mangle -I PREROUTING 1 -i wt0 -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP' "$log"
 	assert_success
+	run grep -F 'ip6tables -t mangle -I PREROUTING 1 -i wt0 -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP' "$log"
+	assert_success
+	run grep -F 'ip6tables -I INPUT -i wt0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT' "$log"
+	assert_success
+}
+
+@test "lockdown_wt0_ingress fails when ip6tables is missing" {
+	mkdir -p "$BATS_TEST_TMPDIR/bin"
+	cat >"$BATS_TEST_TMPDIR/bin/iptables" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+	chmod +x "$BATS_TEST_TMPDIR/bin/iptables"
+
+	# /usr/sbin is omitted: that is where the real ip6tables lives, and this
+	# case is "the binary is not installed". /usr/bin stays so bats can mktemp.
+	PATH="$BATS_TEST_TMPDIR/bin:/usr/bin:/bin" run lockdown_wt0_ingress wt0
+	assert_failure
+}
+
+@test "lockdown_wt0_ingress fails when an insert fails" {
+	mkdir -p "$BATS_TEST_TMPDIR/bin"
+	cat >"$BATS_TEST_TMPDIR/bin/iptables" <<'EOF'
+#!/bin/sh
+case "$*" in
+	-C\ INPUT*|*-C\ INPUT*) exit 1 ;;
+	-I\ INPUT*|*-I\ INPUT*) exit 1 ;;
+esac
+exit 0
+EOF
+	cat >"$BATS_TEST_TMPDIR/bin/ip6tables" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+	chmod +x "$BATS_TEST_TMPDIR/bin/iptables" "$BATS_TEST_TMPDIR/bin/ip6tables"
+
+	PATH="$BATS_TEST_TMPDIR/bin:/usr/bin:/bin" run lockdown_wt0_ingress wt0
+	assert_failure
+}
+
+@test "a failed wt0 lockdown does not start mesh supervisors" {
+	lockdown_wt0_ingress() { return 1; }
+	start_mesh_supervisors() { echo supervised; }
+	supervise_netbird_daemon() { echo supervised-daemon; }
+	supervise_netbird_dns_publish() { echo supervised-dns; }
+	export NB_SETUP_KEY="setup-key"
+
+	run maybe_start_netbird_mesh
+
+	assert_success
+	assert_output --partial "lockdown failed"
+	refute_output --partial "supervised"
+}
+
+@test "lockdown failure from start_netbird does not start mesh supervisors" {
+	lockdown_wt0_ingress() { return 0; }
+	start_netbird() { return 2; }
+	netbird_prepare_enroll_credentials() { return 0; }
+	start_mesh_supervisors() { echo supervised; }
+	supervise_netbird_daemon() { echo supervised-daemon; }
+	supervise_netbird_dns_publish() { echo supervised-dns; }
+	export NB_SETUP_KEY="setup-key"
+
+	run maybe_start_netbird_mesh
+
+	assert_success
+	assert_output --partial "lockdown failed"
+	refute_output --partial "supervised"
+}
+
+@test "enrollment failure still starts mesh supervisors" {
+	lockdown_wt0_ingress() { return 0; }
+	start_netbird() { return 1; }
+	netbird_prepare_enroll_credentials() { return 0; }
+	start_mesh_supervisors() { echo supervised; }
+	supervise_netbird_daemon() { echo supervised-daemon; }
+	supervise_netbird_dns_publish() { echo supervised-dns; }
+	export NB_SETUP_KEY="setup-key"
+
+	run maybe_start_netbird_mesh
+
+	assert_success
+	assert_output --partial "supervised"
+	assert_output --partial "enrollment failed"
 }
 
 @test "mitmproxy_child_args points the resolver at the pinned NetBird DNS" {
@@ -165,6 +250,53 @@ EOF
 	assert_line "--set"
 	assert_line "web_password=secret"
 	assert_line "dns_name_servers=127.0.0.1"
+}
+
+@test "netbird_require_dns_resolver_address accepts IPv4 port 53" {
+	export NETBIRD_DNS_RESOLVER_ADDRESS="127.0.0.1:53"
+	run netbird_require_dns_resolver_address
+	assert_success
+
+	export NETBIRD_DNS_RESOLVER_ADDRESS="10.0.0.53"
+	run netbird_require_dns_resolver_address
+	assert_success
+}
+
+@test "netbird_require_dns_resolver_address rejects a non-53 port" {
+	export NETBIRD_DNS_RESOLVER_ADDRESS="127.0.0.1:5053"
+	run netbird_require_dns_resolver_address
+	assert_failure
+	assert_output --partial "port 53"
+}
+
+@test "netbird_require_dns_resolver_address rejects IPv6" {
+	export NETBIRD_DNS_RESOLVER_ADDRESS="::1"
+	run netbird_require_dns_resolver_address
+	assert_failure
+	assert_output --partial "IPv4"
+
+	export NETBIRD_DNS_RESOLVER_ADDRESS="[::1]:53"
+	run netbird_require_dns_resolver_address
+	assert_failure
+}
+
+@test "main exits before the proxy when the resolver address is rejected" {
+	export NETBIRD_DNS_RESOLVER_ADDRESS="127.0.0.1:5053"
+	clear_mitmproxy_health_sentinels() { echo cleared; }
+	publish_netbird_dns() { echo published; }
+	install_upstream_ca_bundles() { return 0; }
+	publish_mitmproxy_ca_loop() { echo ca-loop; }
+	ensure_mitmweb_password() { echo secret; }
+	maybe_start_netbird_mesh() { echo mesh-started; }
+	docker-entrypoint.sh() { echo proxy-started; }
+	netbird_shutdown() { echo shutdown; }
+
+	run main
+
+	assert_failure
+	assert_output --partial "port 53"
+	refute_output --partial "cleared"
+	refute_output --partial "proxy-started"
 }
 
 @test "a new wt0 packet to 8081 is dropped after NetBird's filter ACCEPT" {
@@ -180,7 +312,8 @@ EOF
 #!/bin/sh
 exec python3 "$helper" iptables "\$@"
 EOF
-	chmod +x "$bin/iptables"
+	cp "$bin/iptables" "$bin/ip6tables"
+	chmod +x "$bin/iptables" "$bin/ip6tables"
 	export WT0_RULES_STATE="$state"
 	PATH="$bin:$PATH" lockdown_wt0_ingress wt0
 	PATH="$bin:$PATH" iptables -I INPUT 1 -i wt0 -j ACCEPT

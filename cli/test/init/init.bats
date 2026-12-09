@@ -461,9 +461,55 @@ EOF
 	run init --agent claude --ide vscode --name test --path "$PROJECT_DIR" --stacks "" --proxy web --features "" --secret-provider none --netbird
 	assert_success
 	assert_output --partial "Management server: cloud (https://api.netbird.io)"
+	assert_output --partial "DNS domain: netbird.cloud"
+	refute_output --partial "netbird_dns_domain"
 	assert_output --partial "docs/examples/netbird-server/"
 	run yq -r '.netbird_management_url' "$SCT_HOME_DIR/settings.json"
 	assert_output ""
+}
+
+@test "init --netbird clears a custom dns domain when selecting cloud" {
+	printf '%s\n' '{"netbird_management_url":"http://localhost:33073","netbird_dns_domain":"mesh.example"}' \
+		>"$SCT_HOME_DIR/settings.json"
+	stub settings "$PROJECT_DIR/.sandcat/settings.json claude vscode : :"
+	stub devcontainer \
+		"--settings-file .sandcat/settings.json --project-path * --agent claude --ide vscode --name test --stacks * --proxy web --secret-provider none --netbird : :"
+
+	run init --agent claude --ide vscode --name test --path "$PROJECT_DIR" --stacks "" --proxy web --features "" --secret-provider none --netbird
+	assert_success
+	assert_output --partial "DNS domain: netbird.cloud"
+	run yq -r '.netbird_dns_domain' "$SCT_HOME_DIR/settings.json"
+	assert_output "null"
+}
+
+@test "init --netbird-management-url keeps a dns domain for the same server" {
+	printf '%s\n' '{"netbird_management_url":"https://management.example.com","netbird_dns_domain":"mesh.example"}' \
+		>"$SCT_HOME_DIR/settings.json"
+	stub settings "$PROJECT_DIR/.sandcat/settings.json claude vscode : :"
+	stub devcontainer \
+		"--settings-file .sandcat/settings.json --project-path * --agent claude --ide vscode --name test --stacks * --proxy web --secret-provider none --netbird-management-url https://management.example.com --netbird : :"
+
+	run init --agent claude --ide vscode --name test --path "$PROJECT_DIR" --stacks "" --proxy web --features "" --secret-provider none --netbird --netbird-management-url https://management.example.com
+	assert_success
+	assert_output --partial "DNS domain: mesh.example"
+	refute_output --partial "netbird_dns_domain"
+	run yq -r '.netbird_dns_domain' "$SCT_HOME_DIR/settings.json"
+	assert_output "mesh.example"
+}
+
+@test "init --netbird-management-url clears a dns domain when the server changes" {
+	printf '%s\n' '{"netbird_management_url":"http://localhost:33073","netbird_dns_domain":"mesh.example"}' \
+		>"$SCT_HOME_DIR/settings.json"
+	stub settings "$PROJECT_DIR/.sandcat/settings.json claude vscode : :"
+	stub devcontainer \
+		"--settings-file .sandcat/settings.json --project-path * --agent claude --ide vscode --name test --stacks * --proxy web --secret-provider none --netbird-management-url https://other.example --netbird : :"
+
+	run init --agent claude --ide vscode --name test --path "$PROJECT_DIR" --stacks "" --proxy web --features "" --secret-provider none --netbird --netbird-management-url https://other.example
+	assert_success
+	assert_output --partial "DNS domain: netbird.selfhosted (set \"netbird_dns_domain\" in ~/.config/sandcat/settings.json when the server zone differs)"
+	refute_output --partial "when the server zone is not netbird.selfhosted"
+	run yq -r '.netbird_dns_domain' "$SCT_HOME_DIR/settings.json"
+	assert_output "null"
 }
 
 @test "init interactive netbird existing re-prompts for non-empty URL" {

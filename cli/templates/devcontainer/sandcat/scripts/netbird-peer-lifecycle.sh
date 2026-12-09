@@ -581,9 +581,26 @@ netbird_up_enroll() {
 	return 0
 }
 
+# NETBIRD_AFTER_UP is optional. mitmproxy sets it to lockdown_wt0_ingress.
+# Return 2 when that hook fails so the caller can skip the supervisor.
+# Other peers leave the hook unset and are unchanged.
+netbird_run_after_up() {
+	local iface=$1
+	[[ -n "${NETBIRD_AFTER_UP:-}" ]] || return 0
+	"${NETBIRD_AFTER_UP}" "$iface"
+}
+
 netbird_start() {
 	local iface="${1:-wt0}"
 	local docker_gateway
+
+	# Before the daemon and before netbird up creates wt0. A supervisor
+	# retry can still find a daemon left up by an earlier enroll attempt.
+	if ! netbird_run_after_up "$iface"; then
+		netbird_peer_log "wt0 ingress lockdown failed; not bringing the mesh up."
+		netbird_shutdown
+		return 2
+	fi
 
 	docker_gateway=$(ip -4 route show default dev eth0 2>/dev/null | awk '{print $3}')
 
@@ -606,8 +623,10 @@ netbird_start() {
 		ip link show "${iface}" >/dev/null 2>&1; then
 		return 1
 	fi
-	if [[ -n "${NETBIRD_AFTER_UP:-}" ]]; then
-		"${NETBIRD_AFTER_UP}" "$iface"
+	if ! netbird_run_after_up "$iface"; then
+		netbird_peer_log "wt0 ingress lockdown failed after netbird up; taking the mesh down."
+		netbird_shutdown
+		return 2
 	fi
 }
 

@@ -153,22 +153,53 @@ teardown() {
 	assert_output "1"
 }
 
-@test "enable_netbird gives wg-client the mesh DNS domain and no enrollment env" {
+@test "enable_netbird gives wg-client the cloud mesh DNS domain and no enrollment env" {
 	enable_netbird "$COMPOSE_FILE" "" "test-proxy"
 
 	run yq -r '.services."wg-client".environment[]' "$COMPOSE_FILE"
+	assert_output "NETBIRD_DNS_DOMAIN=netbird.cloud"
+}
+
+@test "enable_netbird uses netbird.selfhosted for a self-hosted server" {
+	enable_netbird "$COMPOSE_FILE" "https://netbird.example.com" "test-proxy"
+
+	run yq -r '.services.mitmproxy.environment[] | select(test("^NETBIRD_DNS_DOMAIN="))' "$COMPOSE_FILE"
+	assert_output "NETBIRD_DNS_DOMAIN=netbird.selfhosted"
+	run yq -r '.services."wg-client".environment[] | select(test("^NETBIRD_DNS_DOMAIN="))' "$COMPOSE_FILE"
 	assert_output "NETBIRD_DNS_DOMAIN=netbird.selfhosted"
 }
 
-@test "enable_netbird copies a custom mesh domain to wg-client" {
-	yq -i '.services.mitmproxy.environment = ["NETBIRD_DNS_DOMAIN=mesh.example"]' "$COMPOSE_FILE"
+@test "enable_netbird uses netbird_dns_domain for a self-hosted server" {
+	echo '{"netbird_dns_domain":"mesh.example"}' > "$HOME/.config/sandcat/settings.json"
 
-	enable_netbird "$COMPOSE_FILE" "" "test-proxy"
+	enable_netbird "$COMPOSE_FILE" "https://netbird.example.com" "test-proxy"
 
 	run yq -r '.services.mitmproxy.environment[] | select(test("^NETBIRD_DNS_DOMAIN="))' "$COMPOSE_FILE"
 	assert_output "NETBIRD_DNS_DOMAIN=mesh.example"
 	run yq -r '.services."wg-client".environment[] | select(test("^NETBIRD_DNS_DOMAIN="))' "$COMPOSE_FILE"
 	assert_output "NETBIRD_DNS_DOMAIN=mesh.example"
+}
+
+@test "enable_netbird keeps netbird.cloud when the management URL is the cloud API" {
+	echo '{"netbird_dns_domain":"mesh.example"}' > "$HOME/.config/sandcat/settings.json"
+
+	enable_netbird "$COMPOSE_FILE" "https://api.netbird.io" "test-proxy"
+
+	run yq -r '.services.mitmproxy.environment[] | select(test("^NETBIRD_DNS_DOMAIN="))' "$COMPOSE_FILE"
+	assert_output "NETBIRD_DNS_DOMAIN=netbird.cloud"
+}
+
+@test "enable_netbird replaces a stale mesh domain when cloud is selected" {
+	yq -i '.services.mitmproxy.environment = ["NETBIRD_DNS_DOMAIN=netbird.selfhosted"]' "$COMPOSE_FILE"
+
+	enable_netbird "$COMPOSE_FILE" "" "test-proxy"
+
+	run yq -r '.services.mitmproxy.environment[] | select(test("^NETBIRD_DNS_DOMAIN="))' "$COMPOSE_FILE"
+	assert_output "NETBIRD_DNS_DOMAIN=netbird.cloud"
+	run yq '[.services.mitmproxy.environment[] | select(test("^NETBIRD_DNS_DOMAIN="))] | length' "$COMPOSE_FILE"
+	assert_output "1"
+	run yq -r '.services."wg-client".environment[] | select(test("^NETBIRD_DNS_DOMAIN="))' "$COMPOSE_FILE"
+	assert_output "NETBIRD_DNS_DOMAIN=netbird.cloud"
 }
 
 @test "enable_netbird adds NB_MANAGEMENT_URL when provided" {
@@ -270,11 +301,11 @@ teardown() {
 	yq -e '.services.mitmproxy.environment[] | select(test("^NETBIRD_DNS_DOMAIN="))' "$COMPOSE_FILE"
 }
 
-@test "enable_netbird NETBIRD_DNS_DOMAIN defaults to netbird.selfhosted" {
+@test "enable_netbird NETBIRD_DNS_DOMAIN defaults to netbird.cloud" {
 	enable_netbird "$COMPOSE_FILE" "" "test-proxy"
 
 	run yq -r '.services.mitmproxy.environment[] | select(test("^NETBIRD_DNS_DOMAIN="))' "$COMPOSE_FILE"
-	assert_output "NETBIRD_DNS_DOMAIN=netbird.selfhosted"
+	assert_output "NETBIRD_DNS_DOMAIN=netbird.cloud"
 }
 
 @test "enable_netbird NETBIRD_DNS_DOMAIN is idempotent" {

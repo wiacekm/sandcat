@@ -55,7 +55,9 @@ netbird_setting_is_secret_key() {
 netbird_setting_skips_project_layer() {
 	local key=$1
 	netbird_setting_is_secret_key "$key" && return 0
-	[[ "$key" == "netbird_management_url" || "$key" == "netbird_enrollment_management_url" ]]
+	# The DNS zone decides which names dnsmasq sends to the mesh resolver.
+	# A project file must not be able to widen that to a public suffix.
+	[[ "$key" == "netbird_management_url" || "$key" == "netbird_enrollment_management_url" || "$key" == "netbird_dns_domain" ]]
 }
 
 # Settings lookup start dir. `sandcat init --path other` exports
@@ -304,8 +306,8 @@ netbird_enrollment_management_url_from() {
 }
 
 # Drop a saved enrollment URL. Callers use
-# netbird_clear_enrollment_url_unless_same_server so a hand-set address for
-# the current server survives a later init.
+# netbird_clear_server_scoped_settings_unless_same_server so a hand-set address
+# for the current server survives a later init.
 netbird_clear_enrollment_management_url() {
 	local settings_file=$1
 	[[ -f "$settings_file" && ! -L "$settings_file" ]] || return 0
@@ -313,14 +315,56 @@ netbird_clear_enrollment_management_url() {
 	yq -i -o json 'del(.netbird_enrollment_management_url)' "$settings_file"
 }
 
-# Clear the enrollment URL when the selected management server is not the one
-# it was written for. An empty selection is cloud and always clears. The same
-# URL keeps a hand-set enrollment address (docs/examples/netbird-server).
+# Drop a saved mesh DNS zone. Same lifetime as the enrollment URL: it belongs
+# to one management server.
+netbird_clear_dns_domain() {
+	local settings_file=$1
+	[[ -f "$settings_file" && ! -L "$settings_file" ]] || return 0
+	require yq || return 1
+	yq -i -o json 'del(.netbird_dns_domain)' "$settings_file"
+}
+
+# True when the URL is NetBird Cloud. Empty means cloud, matching init.
+netbird_management_url_is_cloud() {
+	local url=${1-}
+	local rest host
+	[[ -z "$url" ]] && return 0
+	rest=${url#*://}
+	host=${rest%%/*}
+	host=${host%%:*}
+	host=$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')
+	[[ "$host" == "api.netbird.io" ]]
+}
+
+# Zone dnsmasq forwards to mitmproxy. Cloud peers are *.netbird.cloud.
+# A self-hosted server defaults to netbird.selfhosted unless the user set
+# netbird_dns_domain. A cloud URL ignores that setting.
+# Args:
+#   $1 - management URL (empty means cloud)
+netbird_mesh_dns_domain() {
+	local management_url=${1-}
+	local custom
+	if netbird_management_url_is_cloud "$management_url"; then
+		printf '%s' "netbird.cloud"
+		return 0
+	fi
+	custom=$(netbird_read_setting netbird_dns_domain)
+	if [[ -n "$custom" && "$custom" != "null" ]]; then
+		printf '%s' "$custom"
+		return 0
+	fi
+	printf '%s' "netbird.selfhosted"
+}
+
+# Clear settings that belong to one management server when the selected
+# server is a different one. An empty selection is cloud and always clears.
+# The same URL keeps a hand-set enrollment address
+# (docs/examples/netbird-server) and netbird_dns_domain.
 # Compare before persisting the new management URL.
 # Args:
 #   $1 - settings.json path
 #   $2 - selected management URL (empty means cloud)
-netbird_clear_enrollment_url_unless_same_server() {
+netbird_clear_server_scoped_settings_unless_same_server() {
 	local settings_file=$1
 	local selected_url=${2-}
 	local current=""
@@ -329,6 +373,7 @@ netbird_clear_enrollment_url_unless_same_server() {
 	[[ "$current" == "null" ]] && current=""
 	if [[ -z "$selected_url" || "$selected_url" != "$current" ]]; then
 		netbird_clear_enrollment_management_url "$settings_file"
+		netbird_clear_dns_domain "$settings_file"
 	fi
 }
 

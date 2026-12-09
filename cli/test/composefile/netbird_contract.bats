@@ -98,9 +98,13 @@ setup() {
 	local init="$SCT_TEMPLATEDIR/devcontainer/sandcat/scripts/mitmproxy-init.sh"
 	# Guard against regressing to a hard `start_netbird` under set -e that
 	# aborts before mitmweb and breaks wg-client depends_on.
-	run grep -F 'if start_netbird' "$init"
+	run grep -F 'start_netbird "$NETBIRD_IFACE" || rc=$?' "$init"
+	assert_success
+	run grep -F '[[ "$rc" -eq 2 ]]' "$init"
 	assert_success
 	run grep -F 'starting L7 proxy without mesh' "$init"
+	assert_success
+	run grep -F 'maybe_start_netbird_mesh &' "$init"
 	assert_success
 }
 
