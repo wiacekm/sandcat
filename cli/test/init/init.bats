@@ -438,7 +438,7 @@ EOF
 	assert_output "https://other.example"
 }
 
-@test "init --netbird-management-url clears a stale enrollment URL" {
+@test "init --netbird-management-url keeps a hand-set enrollment URL on first init" {
 	printf '%s\n' '{"netbird_enrollment_management_url":"http://192.168.1.9:33073"}' \
 		>"$SCT_HOME_DIR/settings.json"
 	stub settings "$PROJECT_DIR/.sandcat/settings.json claude vscode : :"
@@ -448,7 +448,23 @@ EOF
 	run init --agent claude --ide vscode --name test --path "$PROJECT_DIR" --stacks "" --proxy web --features "" --secret-provider none --netbird --netbird-management-url https://management.example.com
 	assert_success
 	run yq -r '.netbird_enrollment_management_url' "$SCT_HOME_DIR/settings.json"
-	assert_output "null"
+	assert_output "http://192.168.1.9:33073"
+	run yq -r '.netbird_management_url' "$SCT_HOME_DIR/settings.json"
+	assert_output "https://management.example.com"
+}
+
+@test "init --netbird-management-url keeps a dns domain on first init" {
+	printf '%s\n' '{"netbird_dns_domain":"mesh.example"}' \
+		>"$SCT_HOME_DIR/settings.json"
+	stub settings "$PROJECT_DIR/.sandcat/settings.json claude vscode : :"
+	stub devcontainer \
+		"--settings-file .sandcat/settings.json --project-path * --agent claude --ide vscode --name test --stacks * --proxy web --secret-provider none --netbird-management-url https://management.example.com --netbird : :"
+
+	run init --agent claude --ide vscode --name test --path "$PROJECT_DIR" --stacks "" --proxy web --features "" --secret-provider none --netbird --netbird-management-url https://management.example.com
+	assert_success
+	assert_output --partial "DNS domain: mesh.example"
+	run yq -r '.netbird_dns_domain' "$SCT_HOME_DIR/settings.json"
+	assert_output "mesh.example"
 	run yq -r '.netbird_management_url' "$SCT_HOME_DIR/settings.json"
 	assert_output "https://management.example.com"
 }

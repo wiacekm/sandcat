@@ -330,6 +330,19 @@ path_without_yq() {
 	assert_output "null"
 }
 
+@test "dns domain stays on first init when no management URL is saved" {
+	local settings="$HOME/.config/sandcat/settings.json"
+	printf '%s\n' '{"netbird_dns_domain":"mesh.example","netbird_enrollment_management_url":"http://192.168.5.2:33073"}' \
+		>"$settings"
+
+	netbird_clear_server_scoped_settings_unless_same_server "$settings" "https://netbird.example"
+
+	run yq -r '.netbird_dns_domain' "$settings"
+	assert_output "mesh.example"
+	run yq -r '.netbird_enrollment_management_url' "$settings"
+	assert_output "http://192.168.5.2:33073"
+}
+
 @test "dns domain is cleared when cloud is chosen" {
 	local settings="$HOME/.config/sandcat/settings.json"
 	printf '%s\n' '{"netbird_management_url":"http://localhost:33073","netbird_dns_domain":"mesh.example"}' \

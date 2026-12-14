@@ -598,7 +598,7 @@ netbird_start() {
 	# retry can still find a daemon left up by an earlier enroll attempt.
 	if ! netbird_run_after_up "$iface"; then
 		netbird_peer_log "wt0 ingress lockdown failed; not bringing the mesh up."
-		netbird_shutdown
+		netbird_shutdown "$iface"
 		return 2
 	fi
 
@@ -625,7 +625,7 @@ netbird_start() {
 	fi
 	if ! netbird_run_after_up "$iface"; then
 		netbird_peer_log "wt0 ingress lockdown failed after netbird up; taking the mesh down."
-		netbird_shutdown
+		netbird_shutdown "$iface"
 		return 2
 	fi
 }
@@ -635,16 +635,28 @@ start_netbird() {
 }
 
 netbird_shutdown() {
+	local iface="${1:-wt0}"
 	netbird down >/dev/null 2>&1 || true
+	# netbird down does not always remove the interface. A live wt0 without
+	# the mangle drop accepts mesh traffic, so delete it explicitly.
+	ip link del "$iface" >/dev/null 2>&1 || true
 }
 
 netbird_supervise_daemon() {
 	local iface="${1:-wt0}"
 	local backoff="${NETBIRD_SUPERVISE_INTERVAL:-10}"
 	local max_backoff="${NETBIRD_SUPERVISE_MAX_BACKOFF:-60}"
+	local rc=0
 
 	while true; do
 		sleep "$backoff"
+		# Before any daemon restart. A daemon started from saved config
+		# brings wt0 up on its own, and then the re-enroll path never runs.
+		if ! netbird_run_after_up "$iface"; then
+			netbird_peer_log "wt0 ingress lockdown failed; stopping the mesh supervisor."
+			netbird_shutdown "$iface"
+			return 2
+		fi
 		if ! netbird_daemon_ready && netbird_export_service_env; then
 			netbird_peer_log "NetBird service daemon not responding; restarting."
 			netbird service run --log-file console &
@@ -654,8 +666,16 @@ netbird_supervise_daemon() {
 		fi
 		if ! ip link show "${iface}" >/dev/null 2>&1; then
 			netbird_peer_log "NetBird interface ${iface} down; re-enrolling."
-			if netbird_start "$iface"; then
+			rc=0
+			netbird_start "$iface" || rc=$?
+			if [[ "$rc" -eq 0 ]]; then
 				backoff="${NETBIRD_SUPERVISE_INTERVAL:-10}"
+			elif [[ "$rc" -eq 2 ]]; then
+				# netbird_start already took the mesh down. Stop the loop so
+				# the next pass cannot start the daemon without the drop.
+				netbird_peer_log "wt0 ingress lockdown failed; stopping the mesh supervisor."
+				netbird_shutdown "$iface"
+				return 2
 			else
 				backoff=$((backoff * 2))
 				if ((backoff > max_backoff)); then

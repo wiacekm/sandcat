@@ -266,6 +266,43 @@ teardown() {
 	refute_output --partial "netbird_replace_same_name_peer_if_needed || true"
 }
 
+@test "supervisor stops when lockdown fails before a daemon restart" {
+	export NETBIRD_SUPERVISE_INTERVAL=0
+	export NETBIRD_AFTER_UP=fail_lockdown
+	fail_lockdown() { echo lockdown-called; return 1; }
+	netbird_shutdown() { echo shutdown-called; }
+	netbird() { echo "netbird $*"; }
+
+	run netbird_supervise_daemon wt0
+
+	assert_equal "$status" 2
+	assert_output --partial "lockdown-called"
+	assert_output --partial "shutdown-called"
+	refute_output --partial "service run"
+}
+
+@test "supervisor stops when re-enroll lockdown fails" {
+	export NETBIRD_SUPERVISE_INTERVAL=0
+	export NETBIRD_AFTER_UP=ok_lockdown
+	ok_lockdown() { return 0; }
+	netbird_daemon_ready() { return 0; }
+	ip() {
+		if [[ "$1" == "link" && "$2" == "show" ]]; then
+			return 1
+		fi
+		return 0
+	}
+	netbird_start() { echo start-called; return 2; }
+	netbird_shutdown() { echo shutdown-called; }
+
+	run netbird_supervise_daemon wt0
+
+	assert_equal "$status" 2
+	assert_output --partial "start-called"
+	assert_output --partial "shutdown-called"
+	refute_output --partial "service run"
+}
+
 @test "proxy-peer supervise uses the shared lifecycle supervisor" {
 	local init="$SCT_ROOT/../docs/examples/proxy-peer/scripts/proxy-peer-init.sh"
 	run grep -F 'netbird_supervise_daemon' "$init"

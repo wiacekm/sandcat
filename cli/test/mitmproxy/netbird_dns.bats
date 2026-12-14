@@ -254,12 +254,14 @@ EOF
 
 @test "netbird_require_dns_resolver_address accepts IPv4 port 53" {
 	export NETBIRD_DNS_RESOLVER_ADDRESS="127.0.0.1:53"
-	run netbird_require_dns_resolver_address
-	assert_success
+	netbird_require_dns_resolver_address
+	[[ "$NETBIRD_DNS_RESOLVER_ADDRESS" == "127.0.0.1:53" ]]
 
+	# NetBird 0.72.4 rejects a bare address. A missing port is pinned to 53
+	# so enrollment and mitmproxy agree.
 	export NETBIRD_DNS_RESOLVER_ADDRESS="10.0.0.53"
-	run netbird_require_dns_resolver_address
-	assert_success
+	netbird_require_dns_resolver_address
+	[[ "$NETBIRD_DNS_RESOLVER_ADDRESS" == "10.0.0.53:53" ]]
 }
 
 @test "netbird_require_dns_resolver_address rejects a non-53 port" {

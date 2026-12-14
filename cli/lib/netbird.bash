@@ -356,11 +356,11 @@ netbird_mesh_dns_domain() {
 	printf '%s' "netbird.selfhosted"
 }
 
-# Clear settings that belong to one management server when the selected
-# server is a different one. An empty selection is cloud and always clears.
-# The same URL keeps a hand-set enrollment address
-# (docs/examples/netbird-server) and netbird_dns_domain.
-# Compare before persisting the new management URL.
+# Clear settings that belong to one management server when a saved URL
+# exists and the selection is a different server. First init has no saved
+# URL, so a hand-set enrollment address or netbird_dns_domain survives.
+# An empty selection is cloud and clears a previously saved server. The
+# same URL keeps both. Compare before persisting the new management URL.
 # Args:
 #   $1 - settings.json path
 #   $2 - selected management URL (empty means cloud)
@@ -371,7 +371,7 @@ netbird_clear_server_scoped_settings_unless_same_server() {
 	[[ -f "$settings_file" && ! -L "$settings_file" ]] || return 0
 	current=$(yq -r '.netbird_management_url // ""' "$settings_file" 2>/dev/null || true)
 	[[ "$current" == "null" ]] && current=""
-	if [[ -z "$selected_url" || "$selected_url" != "$current" ]]; then
+	if [[ -n "$current" && "$selected_url" != "$current" ]]; then
 		netbird_clear_enrollment_management_url "$settings_file"
 		netbird_clear_dns_domain "$settings_file"
 	fi

@@ -35,7 +35,7 @@ def parse(argv):
     chain = args[1]
     rest = args[2:]
     pos = None
-    if op == "-I" and rest and rest[0].isdigit():
+    if op in ("-I", "-D") and rest and rest[0].isdigit():
         pos = int(rest[0])
         rest = rest[1:]
     rule = {"in_iface": None, "ctstate": None, "negate_ctstate": False, "target": None}
@@ -76,6 +76,13 @@ def apply_iptables(argv):
     if op == "-C":
         return 0 if any(same(existing, rule) for existing in rules) else 1
     if op == "-D":
+        if pos is not None:
+            index = pos - 1
+            if index < 0 or index >= len(rules):
+                return 1
+            del rules[index]
+            save(state)
+            return 0
         for i, existing in enumerate(rules):
             if same(existing, rule):
                 del rules[i]

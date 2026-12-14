@@ -132,14 +132,16 @@ install_upstream_ca_bundles() {
 # above a filter DROP, and a later `-C` still finds the DROP so it is not
 # moved. `--block-inbound` only withholds ACL accepts; it does not skip those
 # inserts. New wt0 packets are dropped in mangle PREROUTING, which runs before
-# filter and which that insert does not touch. The rule is put back at
-# position 1 on the after-up call.
+# filter and which that insert does not touch. The rule is inserted at
+# position 1 before any older copy is removed, so a failed insert leaves
+# the previous drop in place.
 # One family. NetBird inserts a filter ACCEPT at position 1 once any filter
 # rule exists, so the filter DROP does not hold. The mangle PREROUTING drop
 # runs first and is the rule that blocks a new wt0 packet.
 lockdown_wt0_family() {
     local cmd=$1
     local iface=$2
+    local had_drop=0
     "$cmd" -C INPUT -i "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null \
         || "$cmd" -I INPUT -i "$iface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT \
         || return 1
@@ -149,10 +151,19 @@ lockdown_wt0_family() {
     "$cmd" -C FORWARD -i "$iface" -j DROP 2>/dev/null \
         || "$cmd" -I FORWARD -i "$iface" -j DROP \
         || return 1
-    "$cmd" -t mangle -D PREROUTING -i "$iface" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP 2>/dev/null \
-        || true
+    # Insert first. -D by spec would remove the rule just inserted, because
+    # that is the first match, so the previous copy is deleted by line number.
+    # After an insert at position 1 the previous copy, which this function
+    # also places at position 1, sits on line 2.
+    if "$cmd" -t mangle -C PREROUTING -i "$iface" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP 2>/dev/null; then
+        had_drop=1
+    fi
     "$cmd" -t mangle -I PREROUTING 1 -i "$iface" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP \
         || return 1
+    if [[ "$had_drop" -eq 1 ]]; then
+        "$cmd" -t mangle -D PREROUTING 2 \
+            || return 1
+    fi
 }
 
 lockdown_wt0_ingress() {
@@ -169,10 +180,17 @@ lockdown_wt0_ingress() {
 
 # mitmproxy's dns_name_servers is an IPv4 address queried on port 53.
 # NETBIRD_DNS_RESOLVER_ADDRESS is also passed whole to netbird up, which
-# does honor a port. Reject a value the two sides would disagree on.
+# requires IP:Port (0.72.4 rejects a bare address). A bare IPv4 is pinned
+# to port 53. Any other port, or an IPv6 address, is rejected.
 netbird_require_dns_resolver_address() {
     local addr="${NETBIRD_DNS_RESOLVER_ADDRESS:-}"
-    if [[ "$addr" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(:53)?$ ]]; then
+    if [[ "$addr" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+        addr="${addr}:53"
+        NETBIRD_DNS_RESOLVER_ADDRESS="$addr"
+        export NETBIRD_DNS_RESOLVER_ADDRESS
+        return 0
+    fi
+    if [[ "$addr" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}:53$ ]]; then
         return 0
     fi
     echo "[mitmproxy] NETBIRD_DNS_RESOLVER_ADDRESS must be an IPv4 address or IPv4:53 (mitmproxy queries port 53); got '${addr}'." >&2
