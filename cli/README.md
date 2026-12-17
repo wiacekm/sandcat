@@ -282,6 +282,7 @@ NetBird uses **two separate credentials**. Both go in `~/.config/sandcat/setting
 | `netbird_api_token` | Used by mitmproxy for same-name replace and dns_label; may be a literal or `op://` / `pass://` (resolved in the container) | NetBird dashboard → **API Keys** (Personal Access Token) |
 | `netbird_management_url` | Management API and dashboard | Empty = cloud; otherwise your server URL |
 | `netbird_enrollment_management_url` | mitmproxy enrollment URL (container cannot use `localhost`) | Docker host LAN IP for a local server; see [docs/examples/netbird-server](../docs/examples/netbird-server/) |
+| `netbird_dns_domain` | Zone for mesh names (`<peer>.<zone>`). Written into compose as `NETBIRD_DNS_DOMAIN`; dnsmasq forwards only that zone to mitmproxy | Self-hosted server's DNS zone. Unset uses `netbird.selfhosted`. Cloud ignores this and uses `netbird.cloud` |
 
 Complete steps 1–4 below before enrollment. Container enrollment
 (`netbird_enrollment_key`) is separate from same-name replace and dns_label
@@ -323,6 +324,11 @@ NetBird management server.
 - **Run a local server yourself** — follow
   [`docs/examples/netbird-server/`](../docs/examples/netbird-server/), then
   point sandcat at it.
+
+Cloud peers are `*.netbird.cloud`. A self-hosted server uses `*.netbird.selfhosted`
+unless you set `netbird_dns_domain` in user settings to the server's zone.
+`sandcat init` prints that default when it applies. The zone is read from
+user settings only.
 
 ```bash
 # Cloud
