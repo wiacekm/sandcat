@@ -20,6 +20,8 @@ no files exist, the addon disables itself.
   priority over project rules, which take priority over user rules.
 - `dns_servers` — last-wins; the highest-precedence layer that sets the key
   replaces the entire list (see [DNS resolution](dns.md#dns-resolution)).
+- `netbird_*` — never read from the committed project file; see
+  [NetBird mesh](netbird.md#settings) for which files each key is read from.
 
 A typical setup keeps user-specific settings (git identity, API keys) in the
 user file, project-wide network rules in the project file, and developer

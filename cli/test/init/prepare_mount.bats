@@ -67,6 +67,39 @@ teardown() {
 	assert_output --partial "volume create --label sandcat-shared-cache=true sandcat-cache-coursier"
 }
 
+@test "prepare-agent-sandcat-mount refreshes NetBird settings before a reopen" {
+	local real_yq_dir proxy="$PROJECT/.devcontainer/sandcat/compose-proxy.yml"
+	real_yq_dir=$(dirname "$(command -v yq)")
+	cat >"$proxy" <<'YAML'
+services:
+  wg-client:
+    environment:
+      - NETBIRD_DNS_DOMAIN=netbird.selfhosted
+  mitmproxy:
+    build:
+      context: .
+      dockerfile: Dockerfile.mitmproxy
+    environment:
+      - NB_PEER_NAME=test-proxy
+      - NETBIRD_DNS_DOMAIN=netbird.selfhosted
+YAML
+	echo '{"netbird_management_url":"https://netbird.example.com"}' >"$HOME/.config/sandcat/settings.json"
+	echo '{"netbird_dns_domain":"local.mesh"}' >"$PROJECT/.sandcat/settings.local.json"
+
+	cd "$PROJECT"
+	SCT_LIBDIR="$SCT_LIBDIR" PATH="$real_yq_dir:$STUB_BIN:/usr/bin:/bin" \
+		run bash .devcontainer/sandcat/scripts/prepare-agent-sandcat-mount.sh
+	assert_success
+	assert_output --partial "checked NetBird compose settings"
+
+	run yq -r '.services.mitmproxy.environment[] | select(test("^NETBIRD_DNS_DOMAIN="))' "$proxy"
+	assert_output "NETBIRD_DNS_DOMAIN=local.mesh"
+	run yq -r '.services."wg-client".environment[] | select(test("^NETBIRD_DNS_DOMAIN="))' "$proxy"
+	assert_output "NETBIRD_DNS_DOMAIN=local.mesh"
+	run yq -r '.services.mitmproxy.environment[] | select(test("^NB_MANAGEMENT_URL="))' "$proxy"
+	assert_output "NB_MANAGEMENT_URL=https://netbird.example.com"
+}
+
 @test "prepare-agent-sandcat-mount succeeds without sandcat on PATH" {
 	unset SCT_LIBDIR
 	cd "$PROJECT"

@@ -23,6 +23,7 @@ restart() {
 	ensure_shared_cache_volumes "$compose_file"
 	export_netbird_compose_env
 	export_netbird_management_url
+	refresh_netbird_compose_from_settings
 	export_agent_sandcat_mount
 
 	local proxy_status
@@ -38,6 +39,8 @@ restart() {
 	# command. See #69 for why the re-link is required.
 	local agent_was_running
 	agent_was_running=$(docker compose -f "$compose_file" ps agent --status running --quiet 2>/dev/null) || true
+	local wg_client_before wg_client_after
+	wg_client_before=$(docker compose -f "$compose_file" ps wg-client --quiet 2>/dev/null) || true
 
 	echo "Restarting proxy service..." | info
 	docker compose -f "$compose_file" restart mitmproxy
@@ -48,6 +51,10 @@ restart() {
 	# compose depends_on health gate, so we wait explicitly here.
 	docker compose -f "$compose_file" up -d --wait --wait-timeout 60 mitmproxy
 	docker compose -f "$compose_file" restart wg-client
+	# `restart` keeps the old container config. `up -d` recreates wg-client
+	# when refresh_netbird_compose_from_settings changed its environment
+	# (NETBIRD_DNS_DOMAIN), and otherwise only waits for it to be healthy.
+	docker compose -f "$compose_file" up -d --wait --wait-timeout 60 wg-client
 
 	# Re-link the agent's network namespace to the new wg-client. The agent
 	# uses `network_mode: service:wg-client`, which Docker resolves to a
@@ -58,8 +65,15 @@ restart() {
 	# Waiting for wg-client to be healthy before restarting the agent
 	# guarantees the agent's start resolves to the fresh, ready netns.
 	if [[ -n "$agent_was_running" ]]; then
-		docker compose -f "$compose_file" up -d --wait --wait-timeout 60 wg-client
-		docker compose -f "$compose_file" restart agent
+		wg_client_after=$(docker compose -f "$compose_file" ps wg-client --quiet 2>/dev/null) || true
+		if [[ "$wg_client_after" != "$wg_client_before" ]]; then
+			# A recreated wg-client is a new container. The agent's
+			# network_mode still names the old one, so `restart` fails with
+			# "joining network namespace of container: No such container".
+			docker compose -f "$compose_file" up -d --no-deps --force-recreate agent
+		else
+			docker compose -f "$compose_file" restart agent
+		fi
 	fi
 
 	echo "Proxy restarted. New settings are now active." | info

@@ -154,6 +154,15 @@ prompt_netbird_enrollment_url() {
 maybe_prompt_enrollment_url() {
 	local user_settings=$1
 	local netbird_management_url=$2
+	# Empty means cloud, which the container can always dial.
+	[[ -n "$netbird_management_url" ]] || return 0
+	# The answer is saved in user settings, so a value already there is kept
+	# even when settings.local.json points this project at another server.
+	local saved_enrollment_url=""
+	if [[ -f "$user_settings" ]]; then
+		saved_enrollment_url=$(yq -r '.netbird_enrollment_management_url // ""' "$user_settings")
+	fi
+	[[ -z "$saved_enrollment_url" ]] || return 0
 	if [[ -z "$(netbird_enrollment_management_url_from "$netbird_management_url")" ]]; then
 		prompt_netbird_enrollment_url "$user_settings" "$netbird_management_url"
 	fi
@@ -220,7 +229,8 @@ add_secret_provider_tokens_to_user_settings() {
 #   --secret-provider / --sp - Secret backend: none, 1password, protonpass
 #   --1password - Deprecated; same as --secret-provider 1password
 #   --features - Comma-separated optional non-provider features (tui)
-#   --netbird-management-url - Existing NetBird management server URL (omit = cloud)
+#   --netbird-management-url - NetBird management server URL, or "cloud"
+#                              (omit keeps the server already saved in user settings)
 init() {
 	require yq
 
@@ -322,6 +332,11 @@ init() {
 	if [[ "$netbird_management_url_provided" == "true" && -z "$netbird_management_url" ]]; then
 		echo "--netbird-management-url requires a value" | error
 		return 1
+	fi
+	# "cloud" is the explicit switch back to NetBird Cloud. An empty URL
+	# means cloud for the rest of init, as in the interactive prompt.
+	if [[ "$netbird_management_url" == "cloud" ]]; then
+		netbird_management_url=""
 	fi
 
 	if [[ -z "$project_path" ]]
@@ -551,9 +566,16 @@ init() {
 				;;
 			esac
 		else
-			# Fully flagged `--netbird` without `--netbird-management-url` is cloud.
-			netbird_management_url=""
-			netbird_clear_server_scoped_settings_unless_same_server "$user_settings" ""
+			# Fully flagged `--netbird` without `--netbird-management-url`
+			# keeps a management server already saved in user settings.
+			# Cloud is the default only when none is saved. Re-running init
+			# must not wipe the enrollment URL or the DNS domain.
+			local saved_management_url=""
+			if [[ -f "$user_settings" && ! -L "$user_settings" ]]; then
+				saved_management_url=$(yq -r '.netbird_management_url // ""' "$user_settings" 2>/dev/null || true)
+				[[ "$saved_management_url" == "null" || "$saved_management_url" == "cloud" ]] && saved_management_url=""
+			fi
+			netbird_management_url="$saved_management_url"
 		fi
 
 		persist_netbird_management_url "$user_settings" "$netbird_management_url"

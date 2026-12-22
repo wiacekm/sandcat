@@ -11,8 +11,13 @@ source "${BASH_SOURCE%/*}/require.bash"
 
 # Reads a NetBird setting from sandcat settings layers. Later layers win when
 # non-empty (user < project < project local), matching mitmproxy addon precedence.
-# Tokens, enrollment keys, and both management URLs are read from user settings
-# only. A project file must not choose where those credentials are sent.
+# Tokens and enrollment keys are read from user settings only. Management URLs
+# and the DNS domain are read from user settings and from the gitignored
+# settings.local.json. A committed project file must not choose where
+# credentials are sent or which zone is forwarded to the mesh.
+# The enrollment URL and DNS domain belong to one server, so the user values
+# are ignored when settings.local.json selects a different server.
+# A management URL of "cloud" is returned as the NetBird Cloud API URL.
 # Args:
 #   $1 - settings key (e.g. netbird_api_token)
 netbird_read_setting() {
@@ -22,10 +27,14 @@ netbird_read_setting() {
 	local file layer_value repo_root
 
 	local -a layers=()
-	layers+=("$(sct_home)/settings.json")
-	if ! netbird_setting_skips_project_layer "$key"; then
-		if repo_root=$(netbird_project_root 2>/dev/null); then
+	if ! { netbird_setting_is_server_scoped "$key" && netbird_local_server_differs; }; then
+		layers+=("$(sct_home)/settings.json")
+	fi
+	if repo_root=$(netbird_project_root 2>/dev/null); then
+		if ! netbird_setting_skips_project_layer "$key"; then
 			layers+=("$repo_root/$SCT_PROJECT_DIR/settings.json")
+		fi
+		if netbird_local_layer_applies "$repo_root" "$key"; then
 			layers+=("$repo_root/$SCT_PROJECT_DIR/settings.local.json")
 		fi
 	fi
@@ -40,7 +49,37 @@ netbird_read_setting() {
 		fi
 	done
 
+	# A full URL, not empty: compose passes it to mitmproxy, which would
+	# otherwise fall back to the server in the mounted user settings.
+	if [[ "$key" == "netbird_management_url" && "$value" == "cloud" ]]; then
+		value="https://api.netbird.io"
+	fi
+
 	printf '%s' "$value"
+}
+
+# Settings that describe one management server and mean nothing for another.
+netbird_setting_is_server_scoped() {
+	local key=$1
+	[[ "$key" == "netbird_enrollment_management_url" || "$key" == "netbird_dns_domain" ]]
+}
+
+# True when settings.local.json selects a management server other than the
+# one in user settings.
+netbird_local_server_differs() {
+	local repo_root local_file user_file local_url user_url=""
+	repo_root=$(netbird_project_root 2>/dev/null) || return 1
+	netbird_local_layer_applies "$repo_root" netbird_management_url || return 1
+	local_file="$repo_root/$SCT_PROJECT_DIR/settings.local.json"
+	user_file="$(sct_home)/settings.json"
+	grep -q '"netbird_management_url"' "$local_file" 2>/dev/null || return 1
+	require yq || return 1
+	local_url=$(yq -r '.netbird_management_url // ""' "$local_file")
+	[[ -n "$local_url" ]] || return 1
+	if [[ -f "$user_file" ]]; then
+		user_url=$(yq -r '.netbird_management_url // ""' "$user_file")
+	fi
+	[[ "$local_url" != "$user_url" ]]
 }
 
 # Enrollment key and API token are operator credentials. Project files are
@@ -50,14 +89,39 @@ netbird_setting_is_secret_key() {
 	[[ "$key" == "netbird_api_token" || "$key" == "netbird_enrollment_key" ]]
 }
 
-# Management URLs decide where the token and setup key are sent. A project
-# file must not be able to point them at another server.
+# Management URLs decide where the token and setup key are sent. A committed
+# project file must not be able to point them at another server.
 netbird_setting_skips_project_layer() {
 	local key=$1
 	netbird_setting_is_secret_key "$key" && return 0
 	# The DNS zone decides which names dnsmasq sends to the mesh resolver.
-	# A project file must not be able to widen that to a public suffix.
+	# A committed project file must not be able to widen that to a public suffix.
 	[[ "$key" == "netbird_management_url" || "$key" == "netbird_enrollment_management_url" || "$key" == "netbird_dns_domain" ]]
+}
+
+# Secrets stay in user settings. The gitignored local file may override the
+# management URL, enrollment URL, and DNS domain for this checkout.
+netbird_setting_skips_local_layer() {
+	local key=$1
+	netbird_setting_is_secret_key "$key"
+}
+
+# A repo can force-add settings.local.json despite .gitignore. That copy came
+# with the clone, so it gets the same trust as the committed project file.
+# A symlink could point anywhere, so it is skipped too.
+# Args:
+#   $1 - repo root
+#   $2 - key being read
+netbird_local_layer_applies() {
+	local repo_root=$1
+	local key=$2
+	local rel="$SCT_PROJECT_DIR/settings.local.json"
+	[[ -f "$repo_root/$rel" && ! -L "$repo_root/$rel" ]] || return 1
+	if git -C "$repo_root" ls-files --error-unmatch -- "$rel" >/dev/null 2>&1; then
+		netbird_setting_skips_project_layer "$key" && return 1
+		return 0
+	fi
+	! netbird_setting_skips_local_layer "$key"
 }
 
 # Settings lookup start dir. `sandcat init --path other` exports
@@ -79,9 +143,11 @@ netbird_read_setting_json() {
 	local file layer_value repo_root
 	local -a layers=()
 	layers+=("$(sct_home)/settings.json")
-	if ! netbird_setting_skips_project_layer "$key"; then
-		if repo_root=$(netbird_project_root 2>/dev/null); then
+	if repo_root=$(netbird_project_root 2>/dev/null); then
+		if ! netbird_setting_skips_project_layer "$key"; then
 			layers+=("$repo_root/$SCT_PROJECT_DIR/settings.json")
+		fi
+		if netbird_local_layer_applies "$repo_root" "$key"; then
 			layers+=("$repo_root/$SCT_PROJECT_DIR/settings.local.json")
 		fi
 	fi
@@ -416,4 +482,49 @@ netbird_detect_docker_host_ip() {
 netbird_enrollment_url_uses_host_bypass() {
 	local url=$1
 	[[ "$url" =~ ^https?://([0-9]{1,3}\.){3}[0-9]{1,3}([:/]|$) ]]
+}
+
+# Rewrite the NetBird compose fields from the current settings files.
+# init writes the management URL and DNS domain into compose-proxy.yml.
+# run, compose, and restart call this so a later settings change, including
+# a settings.local.json override, is what the next container start uses.
+# Only the settings-derived fields change; caps, scripts, and build args stay
+# as init wrote them.
+refresh_netbird_compose_from_settings() {
+	local compose_file proxy_compose management_url
+
+	compose_file=$(find_compose_file 2>/dev/null) || return 0
+	proxy_compose="${compose_file%/*}/sandcat/compose-proxy.yml"
+	[[ -f "$proxy_compose" ]] || return 0
+	# Projects without NetBird must not need yq here.
+	grep -q 'Dockerfile.mitmproxy' "$proxy_compose" 2>/dev/null || return 0
+
+	require yq || return 1
+	# shellcheck source=composefile.bash
+	source "$SCT_LIBDIR/composefile.bash"
+	management_url=$(netbird_read_setting netbird_management_url)
+
+	# With no NB_MANAGEMENT_URL in compose, mitmproxy falls back to the
+	# mounted user settings and would send the setup key to that server.
+	if netbird_local_server_differs \
+		&& [[ -z "$(netbird_enrollment_management_url_from "$management_url")" ]]; then
+		echo "$management_url in .sandcat/settings.local.json is not reachable from inside the container." | error
+		echo "  Set netbird_enrollment_management_url in the same file to an address the container can dial." | error
+		return 1
+	fi
+
+	local before after out
+	before=$(cat "$proxy_compose")
+	# Warnings are shown only when the file changes. Otherwise every run,
+	# compose, and restart would repeat what init already printed.
+	if ! out=$(apply_netbird_settings_env "$proxy_compose" "$management_url" 2>&1); then
+		[[ -z "$out" ]] || printf '%s\n' "$out" >&2
+		return 1
+	fi
+	after=$(cat "$proxy_compose")
+	if [[ "$after" != "$before" ]]; then
+		echo "NetBird settings changed; updated $proxy_compose" | info
+		[[ -z "$out" ]] || printf '%s\n' "$out" >&2
+	fi
+	return 0
 }

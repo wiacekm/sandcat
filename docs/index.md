@@ -61,6 +61,7 @@ VirtusLab's AI-native SDLC platform.
    configuration/network-rules
    configuration/dns
    configuration/secrets
+   configuration/netbird
    configuration/generated-files
    configuration/stacks
    configuration/volume-mounts

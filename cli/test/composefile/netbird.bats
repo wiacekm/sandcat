@@ -237,6 +237,16 @@ teardown() {
 	assert_output "0"
 }
 
+@test "enable_netbird removes a stale management URL when cloud is selected" {
+	enable_netbird "$COMPOSE_FILE" "https://netbird.example.com" "test-proxy"
+	enable_netbird "$COMPOSE_FILE" "" "test-proxy"
+
+	run yq '[.services.mitmproxy.environment[] | select(test("^NB_MANAGEMENT_URL="))] | length' "$COMPOSE_FILE"
+	assert_output "0"
+	run yq '[.services.mitmproxy.environment[] | select(. == "NB_USE_LEGACY_ROUTING=true")] | length' "$COMPOSE_FILE"
+	assert_output "0"
+}
+
 @test "enable_netbird warns when localhost has no container-reachable enrollment URL" {
 	run enable_netbird "$COMPOSE_FILE" "http://localhost:33073" "test-proxy"
 

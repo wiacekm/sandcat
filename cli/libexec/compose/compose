@@ -10,6 +10,17 @@ source "$SCT_LIBDIR/volume.bash"
 # shellcheck source=../../lib/netbird.bash
 source "$SCT_LIBDIR/netbird.bash"
 
+# True when the docker compose arguments include a command that starts containers.
+compose_starts_containers() {
+	local arg
+	for arg in "$@"; do
+		case "$arg" in
+		up | run | create | start | restart | watch) return 0 ;;
+		esac
+	done
+	return 1
+}
+
 # Helper that automatically locates the docker compose file
 # All arguments are passed to docker compose
 compose() {
@@ -21,6 +32,10 @@ compose() {
 	ensure_shared_cache_volumes "$compose_file"
 	export_netbird_compose_env
 	export_netbird_management_url
+	# Bad NetBird settings must not block down, logs, or ps.
+	if ! refresh_netbird_compose_from_settings && compose_starts_containers "$@"; then
+		return 1
+	fi
 	export_agent_sandcat_mount
 
 	exec docker compose -f "$compose_file" "$@"

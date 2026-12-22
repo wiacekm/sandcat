@@ -19,10 +19,12 @@ teardown() {
 	stub docker \
 		"compose -f $COMPOSE_FILE ps mitmproxy --status running --quiet : echo 'proxy-id'" \
 		"compose -f $COMPOSE_FILE ps agent --status running --quiet : echo 'agent-id'" \
+		"compose -f $COMPOSE_FILE ps wg-client --quiet : echo 'wg-id'" \
 		"compose -f $COMPOSE_FILE restart mitmproxy : :" \
 		"compose -f $COMPOSE_FILE up -d --wait --wait-timeout 60 mitmproxy : :" \
 		"compose -f $COMPOSE_FILE restart wg-client : :" \
 		"compose -f $COMPOSE_FILE up -d --wait --wait-timeout 60 wg-client : :" \
+		"compose -f $COMPOSE_FILE ps wg-client --quiet : echo 'wg-id'" \
 		"compose -f $COMPOSE_FILE restart agent : :"
 
 	cd "$BATS_TEST_TMPDIR"
@@ -31,16 +33,38 @@ teardown() {
 	assert_output --partial "Restarting proxy"
 }
 
+@test "restart recreates the agent when wg-client was recreated" {
+	# Changed NetBird settings make `up -d` replace wg-client. The agent's
+	# network_mode then points at a container that no longer exists.
+	stub docker \
+		"compose -f $COMPOSE_FILE ps mitmproxy --status running --quiet : echo 'proxy-id'" \
+		"compose -f $COMPOSE_FILE ps agent --status running --quiet : echo 'agent-id'" \
+		"compose -f $COMPOSE_FILE ps wg-client --quiet : echo 'wg-old'" \
+		"compose -f $COMPOSE_FILE restart mitmproxy : :" \
+		"compose -f $COMPOSE_FILE up -d --wait --wait-timeout 60 mitmproxy : :" \
+		"compose -f $COMPOSE_FILE restart wg-client : :" \
+		"compose -f $COMPOSE_FILE up -d --wait --wait-timeout 60 wg-client : :" \
+		"compose -f $COMPOSE_FILE ps wg-client --quiet : echo 'wg-new'" \
+		"compose -f $COMPOSE_FILE up -d --no-deps --force-recreate agent : :"
+
+	cd "$BATS_TEST_TMPDIR"
+	run restart
+	assert_success
+}
+
 @test "restart skips agent restart when agent is not running" {
 	# When only the proxy stack is up (agent stopped or never started),
 	# the netns-relink step is a no-op — restarting a stopped agent would
-	# start it unexpectedly.
+	# start it unexpectedly. wg-client still gets `up -d`: it recreates the
+	# container when its compose environment changed.
 	stub docker \
 		"compose -f $COMPOSE_FILE ps mitmproxy --status running --quiet : echo 'proxy-id'" \
 		"compose -f $COMPOSE_FILE ps agent --status running --quiet : :" \
+		"compose -f $COMPOSE_FILE ps wg-client --quiet : echo 'wg-id'" \
 		"compose -f $COMPOSE_FILE restart mitmproxy : :" \
 		"compose -f $COMPOSE_FILE up -d --wait --wait-timeout 60 mitmproxy : :" \
-		"compose -f $COMPOSE_FILE restart wg-client : :"
+		"compose -f $COMPOSE_FILE restart wg-client : :" \
+		"compose -f $COMPOSE_FILE up -d --wait --wait-timeout 60 wg-client : :"
 
 	cd "$BATS_TEST_TMPDIR"
 	run restart

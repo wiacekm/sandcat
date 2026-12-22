@@ -751,7 +751,6 @@ enable_netbird() {
 	local compose_file=$1
 	local netbird_management_url=${2:-}
 	local peer_name=${3:-}
-	local enrollment_url
 
 	[[ -n "$peer_name" ]] || {
 		echo "enable_netbird: peer name (\$3) is required (e.g. myapp-sandbox-proxy)" >&2
@@ -832,6 +831,28 @@ enable_netbird() {
 		.volumes."netbird-mitmproxy-state" = (.volumes."netbird-mitmproxy-state" // {})
 	' "$compose_file"
 
+	apply_netbird_settings_env "$compose_file" "$netbird_management_url"
+
+	# Inject pinned NetBird build args (version + per-arch checksums) from netbird.env.
+	apply_netbird_build_args "$compose_file" "mitmproxy"
+}
+
+# Writes the compose fields that come from NetBird settings: the mesh DNS
+# zone on mitmproxy and wg-client, and mitmproxy's enrollment URL. init calls
+# it through enable_netbird; run, compose, and restart call it again so the
+# next start uses the current settings files.
+# Args:
+#   $1 - Path to compose-proxy.yml
+#   $2 - NetBird management server URL (empty means cloud)
+apply_netbird_settings_env() {
+	require yq
+	# shellcheck source=netbird.bash
+	source "$SCT_LIBDIR/netbird.bash"
+
+	local compose_file=$1
+	local netbird_management_url=${2:-}
+	local enrollment_url
+
 	# Zone dnsmasq forwards to mitmproxy. Rewritten on every call so a stale
 	# netbird.selfhosted value cannot survive a switch to cloud, and a hand
 	# edit of the compose file cannot disagree with the user setting.
@@ -845,13 +866,6 @@ enable_netbird() {
 		)
 	' "$compose_file"
 
-	# Remove an empty environment block left after stripping the last entries.
-	local wg_env_len
-	wg_env_len=$(yq '[.services."wg-client".environment[]?] | length' "$compose_file")
-	if [[ "$wg_env_len" -eq 0 ]]; then
-		yq -i 'del(.services."wg-client".environment)' "$compose_file"
-	fi
-
 	# wg-client's dnsmasq forwards this zone to mitmproxy's WireGuard DNS.
 	dns_domain="$dns_domain" yq -i '
 		.services."wg-client".environment = (
@@ -862,6 +876,18 @@ enable_netbird() {
 	' "$compose_file"
 
 
+	# Drop the address init wrote last time. run and compose re-read settings,
+	# so a switch to cloud, or a removed enrollment URL, must not leave it.
+	yq -i '
+		.services.mitmproxy.environment = (
+			(.services.mitmproxy.environment // [])
+			| map(select(
+				(test("^NB_MANAGEMENT_URL=") | not)
+				and . != "NB_USE_LEGACY_ROUTING=true"
+			))
+		)
+	' "$compose_file"
+
 	if [[ -n "$netbird_management_url" ]]; then
 		enrollment_url=$(netbird_enrollment_management_url_from "$netbird_management_url")
 		if [[ -n "$enrollment_url" ]]; then
@@ -869,15 +895,15 @@ enable_netbird() {
 				yq -i '
 					.services.mitmproxy.environment = (
 						(.services.mitmproxy.environment // [])
-						| map(select(test("^NB_MANAGEMENT_URL=") | not))
-					) + ["NB_MANAGEMENT_URL=" + env(enrollment_url)]
+						+ ["NB_MANAGEMENT_URL=" + env(enrollment_url)]
+					)
 				' "$compose_file"
 			if netbird_enrollment_url_uses_host_bypass "$enrollment_url"; then
 				yq -i '
 					.services.mitmproxy.environment = (
 						(.services.mitmproxy.environment // [])
-						| map(select(test("^NB_USE_LEGACY_ROUTING=") | not))
-					) + ["NB_USE_LEGACY_ROUTING=true"]
+						+ ["NB_USE_LEGACY_ROUTING=true"]
+					)
 				' "$compose_file"
 			fi
 		else
@@ -889,10 +915,7 @@ enable_netbird() {
 			echo "  NetBird would enroll against the cloud default (https://api.netbird.io) and reject a self-hosted setup key." | warning
 			echo "  Set netbird_enrollment_management_url to a container-reachable address in $(sct_home)/settings.json:" | warning
 			echo "    \"netbird_enrollment_management_url\": \"http://<docker-host-ip>:33073\"" | warning
-			echo "  Then re-run init with the same --netbird-management-url." | warning
+			echo "  sandcat run, compose, and restart re-read it; init does not need to run again." | warning
 		fi
 	fi
-
-	# Inject pinned NetBird build args (version + per-arch checksums) from netbird.env.
-	apply_netbird_build_args "$compose_file" "mitmproxy"
 }

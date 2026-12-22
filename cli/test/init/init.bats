@@ -393,19 +393,98 @@ EOF
 	assert_success
 }
 
-@test "init --netbird clears a stale enrollment URL when selecting cloud" {
-	printf '%s\n' '{"netbird_enrollment_management_url":"http://192.168.1.9:33073","netbird_management_url":"http://localhost:33073"}' \
+@test "init --netbird-management-url cloud switches a saved server to cloud" {
+	printf '%s\n' '{"netbird_management_url":"http://localhost:33073","netbird_enrollment_management_url":"http://192.168.1.9:33073","netbird_dns_domain":"mesh.example"}' \
 		>"$SCT_HOME_DIR/settings.json"
+	stub settings "$PROJECT_DIR/.sandcat/settings.json claude vscode : :"
+	stub devcontainer \
+		"--settings-file .sandcat/settings.json --project-path * --agent claude --ide vscode --name test --stacks * --proxy web --secret-provider none --netbird : :"
+
+	run init --agent claude --ide vscode --name test --path "$PROJECT_DIR" --stacks "" --proxy web --features "" --secret-provider none --netbird --netbird-management-url cloud
+	assert_success
+	assert_output --partial "Management server: cloud (https://api.netbird.io)"
+	assert_output --partial "DNS domain: netbird.cloud"
+	run yq -r '.netbird_management_url' "$SCT_HOME_DIR/settings.json"
+	assert_output ""
+	run yq -r '.netbird_enrollment_management_url' "$SCT_HOME_DIR/settings.json"
+	assert_output "null"
+	run yq -r '.netbird_dns_domain' "$SCT_HOME_DIR/settings.json"
+	assert_output "null"
+}
+
+@test "init --netbird-management-url cloud does not ask for an enrollment URL when init prompts" {
+	# Omitting --secret-provider makes init prompt. Cloud is reachable from
+	# the container, so the localhost enrollment question must not follow.
+	unset -f read_line
+	unset -f select_option
+	printf '%s\n' '{"netbird_management_url":"http://localhost:33073","netbird_enrollment_management_url":"http://192.168.1.9:33073"}' \
+		>"$SCT_HOME_DIR/settings.json"
+	read_line() {
+		echo "read_line $*" >>"$BATS_TEST_TMPDIR/prompts"
+		echo "http://192.168.1.50:33073"
+	}
+	stub settings "$PROJECT_DIR/.sandcat/settings.json claude vscode : :"
+	stub devcontainer \
+		"--settings-file .sandcat/settings.json --project-path * --agent claude --ide vscode --name test --stacks * --proxy web --secret-provider none --netbird : :"
+	stub select_option \
+		"'Select secret provider:' none 1password protonpass : echo none"
+
+	run init --agent claude --ide vscode --name test --path "$PROJECT_DIR" --stacks "" --proxy web --features "" --netbird --netbird-management-url cloud
+	assert_success
+	assert [ ! -e "$BATS_TEST_TMPDIR/prompts" ]
+	assert_output --partial "Management server: cloud (https://api.netbird.io)"
+	run yq -r '.netbird_enrollment_management_url' "$SCT_HOME_DIR/settings.json"
+	assert_output "null"
+	run yq -r '.netbird_management_url' "$SCT_HOME_DIR/settings.json"
+	assert_output ""
+}
+
+@test "init --netbird keeps the saved enrollment URL when settings.local.json names another server" {
+	printf '%s\n' '{"netbird_management_url":"http://localhost:33073","netbird_enrollment_management_url":"http://192.168.1.9:33073"}' \
+		>"$SCT_HOME_DIR/settings.json"
+	mkdir -p "$PROJECT_DIR/.sandcat"
+	echo '{"netbird_management_url":"https://other.example"}' >"$PROJECT_DIR/.sandcat/settings.local.json"
+	cd "$PROJECT_DIR"
+	unset -f prompt_netbird_enrollment_url
+	prompt_netbird_enrollment_url() { echo "prompted" >"$BATS_TEST_TMPDIR/prompted"; }
+
+	maybe_prompt_enrollment_url "$SCT_HOME_DIR/settings.json" "http://localhost:33073"
+
+	assert [ ! -e "$BATS_TEST_TMPDIR/prompted" ]
+}
+
+@test "init --netbird treats a saved management URL of cloud as cloud" {
+	printf '%s\n' '{"netbird_management_url":"cloud"}' >"$SCT_HOME_DIR/settings.json"
 	stub settings "$PROJECT_DIR/.sandcat/settings.json claude vscode : :"
 	stub devcontainer \
 		"--settings-file .sandcat/settings.json --project-path * --agent claude --ide vscode --name test --stacks * --proxy web --secret-provider none --netbird : :"
 
 	run init --agent claude --ide vscode --name test --path "$PROJECT_DIR" --stacks "" --proxy web --features "" --secret-provider none --netbird
 	assert_success
-	run yq -r '.netbird_enrollment_management_url' "$SCT_HOME_DIR/settings.json"
-	assert_output "null"
+	assert_output --partial "Management server: cloud (https://api.netbird.io)"
 	run yq -r '.netbird_management_url' "$SCT_HOME_DIR/settings.json"
 	assert_output ""
+}
+
+@test "init --netbird-management-url cloud requires --netbird" {
+	run init --agent claude --ide vscode --name test --path "$PROJECT_DIR" --stacks "" --proxy web --features "" --secret-provider none --netbird-management-url cloud
+	assert_failure
+	assert_output --partial "requires --netbird"
+}
+
+@test "init --netbird keeps a saved management server and enrollment URL" {
+	printf '%s\n' '{"netbird_enrollment_management_url":"http://192.168.1.9:33073","netbird_management_url":"http://localhost:33073"}' \
+		>"$SCT_HOME_DIR/settings.json"
+	stub settings "$PROJECT_DIR/.sandcat/settings.json claude vscode : :"
+	stub devcontainer \
+		"--settings-file .sandcat/settings.json --project-path * --agent claude --ide vscode --name test --stacks * --proxy web --secret-provider none --netbird-management-url http://localhost:33073 --netbird : :"
+
+	run init --agent claude --ide vscode --name test --path "$PROJECT_DIR" --stacks "" --proxy web --features "" --secret-provider none --netbird
+	assert_success
+	run yq -r '.netbird_enrollment_management_url' "$SCT_HOME_DIR/settings.json"
+	assert_output "http://192.168.1.9:33073"
+	run yq -r '.netbird_management_url' "$SCT_HOME_DIR/settings.json"
+	assert_output "http://localhost:33073"
 }
 
 @test "init --netbird-management-url keeps a hand-set enrollment URL for the same server" {
@@ -484,18 +563,20 @@ EOF
 	assert_output ""
 }
 
-@test "init --netbird clears a custom dns domain when selecting cloud" {
+@test "init --netbird keeps a custom dns domain for the saved server" {
 	printf '%s\n' '{"netbird_management_url":"http://localhost:33073","netbird_dns_domain":"mesh.example"}' \
 		>"$SCT_HOME_DIR/settings.json"
 	stub settings "$PROJECT_DIR/.sandcat/settings.json claude vscode : :"
 	stub devcontainer \
-		"--settings-file .sandcat/settings.json --project-path * --agent claude --ide vscode --name test --stacks * --proxy web --secret-provider none --netbird : :"
+		"--settings-file .sandcat/settings.json --project-path * --agent claude --ide vscode --name test --stacks * --proxy web --secret-provider none --netbird-management-url http://localhost:33073 --netbird : :"
 
 	run init --agent claude --ide vscode --name test --path "$PROJECT_DIR" --stacks "" --proxy web --features "" --secret-provider none --netbird
 	assert_success
-	assert_output --partial "DNS domain: netbird.cloud"
+	assert_output --partial "DNS domain: mesh.example"
 	run yq -r '.netbird_dns_domain' "$SCT_HOME_DIR/settings.json"
-	assert_output "null"
+	assert_output "mesh.example"
+	run yq -r '.netbird_management_url' "$SCT_HOME_DIR/settings.json"
+	assert_output "http://localhost:33073"
 }
 
 @test "init --netbird-management-url keeps a dns domain for the same server" {

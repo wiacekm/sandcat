@@ -108,7 +108,7 @@ Save the returned `personal_access_token` for `netbird_api_token` in
 http://localhost:8080
 ```
 
-Or the setup wizard: `http://localhost:8080/setup` (before step 4). Create a
+Or the setup wizard: `http://localhost:8080/setup` (instead of step 3). Create a
 **Setup Key** for peer enrollment.
 
 ## 5. Point sandcat at the server
@@ -140,7 +140,12 @@ cd docs/examples/netbird-server
   --force-recreate netbird-server
 ```
 
-Then recreate mitmproxy (`sandcat run --force-recreate mitmproxy`).
+Then run `sandcat restart`, or `sandcat run` if the sandbox is stopped. Both
+re-read the NetBird settings, so `sandcat init` does not need to run again.
+
+To use this server for one project only, put the two URLs in that project's
+`.sandcat/settings.local.json`. The keys stay in user settings. See
+[NetBird mesh](../../configuration/netbird.md#overriding-settings-for-one-project).
 
 ## Troubleshooting
 

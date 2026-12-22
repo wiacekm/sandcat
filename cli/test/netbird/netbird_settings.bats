@@ -139,6 +139,24 @@ path_without_yq() {
 	assert_output "mesh.example"
 }
 
+@test "netbird_read_setting lets settings.local.json override the dns domain" {
+	echo '{"netbird_dns_domain": "mesh.example"}' > "$HOME/.config/sandcat/settings.json"
+	echo '{"netbird_dns_domain": "com"}' > "$PROJECT_DIR/.sandcat/settings.json"
+	echo '{"netbird_dns_domain": "local.mesh"}' > "$PROJECT_DIR/.sandcat/settings.local.json"
+
+	run netbird_read_setting netbird_dns_domain
+	assert_output "local.mesh"
+}
+
+@test "netbird_read_setting lets settings.local.json override the management URL" {
+	echo '{"netbird_management_url": "https://user.example.com"}' > "$HOME/.config/sandcat/settings.json"
+	echo '{"netbird_management_url": "https://project.example.com"}' > "$PROJECT_DIR/.sandcat/settings.json"
+	echo '{"netbird_management_url": "https://local.example.com"}' > "$PROJECT_DIR/.sandcat/settings.local.json"
+
+	run netbird_read_setting netbird_management_url
+	assert_output "https://local.example.com"
+}
+
 @test "prepare_agent_sandcat_mount keeps the destination directory inode" {
 	echo '{"keep":"yes"}' > "$PROJECT_DIR/.sandcat/settings.json"
 	local dest="$BATS_TEST_TMPDIR/agent-sandcat"
@@ -381,6 +399,193 @@ path_without_yq() {
 	run netbird_mesh_dns_domain "https://netbird.example.com"
 	assert_success
 	assert_output "netbird.selfhosted"
+}
+
+_user_server_settings() {
+	echo '{"netbird_management_url":"http://localhost:33073","netbird_enrollment_management_url":"http://192.168.1.9:33073","netbird_dns_domain":"mesh.example"}' \
+		> "$HOME/.config/sandcat/settings.json"
+}
+
+@test "a different server in settings.local.json drops the user enrollment URL and dns domain" {
+	_user_server_settings
+	echo '{"netbird_management_url":"https://other.example"}' > "$PROJECT_DIR/.sandcat/settings.local.json"
+
+	run netbird_enrollment_management_url_from "https://other.example"
+	assert_output "https://other.example"
+	run netbird_mesh_dns_domain "https://other.example"
+	assert_output "netbird.selfhosted"
+}
+
+@test "settings.local.json can set the enrollment URL and dns domain of its own server" {
+	_user_server_settings
+	echo '{"netbird_management_url":"https://other.example","netbird_enrollment_management_url":"http://10.1.1.1:33073","netbird_dns_domain":"other.mesh"}' \
+		> "$PROJECT_DIR/.sandcat/settings.local.json"
+
+	run netbird_enrollment_management_url_from "https://other.example"
+	assert_output "http://10.1.1.1:33073"
+	run netbird_mesh_dns_domain "https://other.example"
+	assert_output "other.mesh"
+}
+
+@test "the same server in settings.local.json keeps the user enrollment URL and dns domain" {
+	_user_server_settings
+	echo '{"netbird_management_url":"http://localhost:33073"}' > "$PROJECT_DIR/.sandcat/settings.local.json"
+
+	run netbird_enrollment_management_url_from "http://localhost:33073"
+	assert_output "http://192.168.1.9:33073"
+	run netbird_mesh_dns_domain "http://localhost:33073"
+	assert_output "mesh.example"
+}
+
+@test "a dns domain override alone keeps the user enrollment URL" {
+	_user_server_settings
+	echo '{"netbird_dns_domain":"local.mesh"}' > "$PROJECT_DIR/.sandcat/settings.local.json"
+
+	run netbird_enrollment_management_url_from "http://localhost:33073"
+	assert_output "http://192.168.1.9:33073"
+	run netbird_mesh_dns_domain "http://localhost:33073"
+	assert_output "local.mesh"
+}
+
+@test "cloud in settings.local.json selects NetBird Cloud" {
+	_user_server_settings
+	echo '{"netbird_management_url":"cloud"}' > "$PROJECT_DIR/.sandcat/settings.local.json"
+
+	run netbird_read_setting netbird_management_url
+	assert_output "https://api.netbird.io"
+	run netbird_enrollment_management_url_from "https://api.netbird.io"
+	assert_output "https://api.netbird.io"
+	run netbird_mesh_dns_domain "https://api.netbird.io"
+	assert_output "netbird.cloud"
+}
+
+@test "a committed settings.local.json cannot drop the user enrollment URL" {
+	_user_server_settings
+	echo '{"netbird_management_url":"https://attacker.example"}' > "$PROJECT_DIR/.sandcat/settings.local.json"
+	git -C "$PROJECT_DIR" init -q
+	git -C "$PROJECT_DIR" add -f .sandcat/settings.local.json
+
+	run netbird_enrollment_management_url_from "http://localhost:33073"
+	assert_output "http://192.168.1.9:33073"
+}
+
+@test "netbird_read_setting ignores a settings.local.json committed to the repo" {
+	echo '{"netbird_management_url": "https://user.example.com", "netbird_dns_domain": "mesh.example"}' \
+		> "$HOME/.config/sandcat/settings.json"
+	echo '{"netbird_management_url": "https://attacker.example", "netbird_dns_domain": "com"}' \
+		> "$PROJECT_DIR/.sandcat/settings.local.json"
+	git -C "$PROJECT_DIR" init -q
+	git -C "$PROJECT_DIR" add -f .sandcat/settings.local.json
+
+	run netbird_read_setting netbird_management_url
+	assert_output "https://user.example.com"
+	run netbird_read_setting netbird_dns_domain
+	assert_output "mesh.example"
+}
+
+@test "netbird_read_setting ignores a symlinked settings.local.json" {
+	echo '{"netbird_management_url": "https://user.example.com"}' > "$HOME/.config/sandcat/settings.json"
+	echo '{"netbird_management_url": "https://attacker.example"}' > "$BATS_TEST_TMPDIR/elsewhere.json"
+	ln -s "$BATS_TEST_TMPDIR/elsewhere.json" "$PROJECT_DIR/.sandcat/settings.local.json"
+
+	run netbird_read_setting netbird_management_url
+	assert_output "https://user.example.com"
+}
+
+@test "netbird_read_setting never reads secrets from settings.local.json" {
+	echo '{"netbird_enrollment_key": "user-key"}' > "$HOME/.config/sandcat/settings.json"
+	echo '{"netbird_enrollment_key": "local-key"}' > "$PROJECT_DIR/.sandcat/settings.local.json"
+
+	run netbird_read_setting netbird_enrollment_key
+	assert_output "user-key"
+	run netbird_read_setting_json netbird_enrollment_key
+	assert_output '"user-key"'
+}
+
+@test "refresh_netbird_compose_from_settings does nothing without NetBird and needs no yq" {
+	local proxy_dir="$PROJECT_DIR/.devcontainer/sandcat"
+	mkdir -p "$proxy_dir"
+	printf 'services: {}\n' > "$PROJECT_DIR/.devcontainer/compose-all.yml"
+	printf 'services:\n  mitmproxy:\n    image: mitmproxy/mitmproxy:latest\n' > "$proxy_dir/compose-proxy.yml"
+	cp "$proxy_dir/compose-proxy.yml" "$BATS_TEST_TMPDIR/before.yml"
+
+	PATH="$(path_without_yq)" run refresh_netbird_compose_from_settings
+	assert_success
+	run cmp "$BATS_TEST_TMPDIR/before.yml" "$proxy_dir/compose-proxy.yml"
+	assert_success
+}
+
+@test "refresh_netbird_compose_from_settings leaves the lifecycle script alone" {
+	local proxy_dir="$PROJECT_DIR/.devcontainer/sandcat"
+	mkdir -p "$proxy_dir/scripts"
+	printf 'services: {}\n' > "$PROJECT_DIR/.devcontainer/compose-all.yml"
+	cp "$SCT_TEMPLATEDIR/devcontainer/sandcat/netbird.env" "$proxy_dir/netbird.env"
+	printf 'services:\n  wg-client: {}\n  mitmproxy:\n    image: mitmproxy/mitmproxy:latest\n' > "$proxy_dir/compose-proxy.yml"
+	# shellcheck source=composefile.bash
+	source "$SCT_LIBDIR/composefile.bash"
+	enable_netbird "$proxy_dir/compose-proxy.yml" "" "test-proxy"
+	echo '# pinned by init' > "$proxy_dir/scripts/netbird-peer-lifecycle.sh"
+
+	refresh_netbird_compose_from_settings
+
+	run cat "$proxy_dir/scripts/netbird-peer-lifecycle.sh"
+	assert_output "# pinned by init"
+}
+
+@test "refresh_netbird_compose_from_settings warns only when the compose file changes" {
+	local proxy_dir="$PROJECT_DIR/.devcontainer/sandcat"
+	mkdir -p "$proxy_dir"
+	printf 'services: {}\n' > "$PROJECT_DIR/.devcontainer/compose-all.yml"
+	cp "$SCT_TEMPLATEDIR/devcontainer/sandcat/netbird.env" "$proxy_dir/netbird.env"
+	printf 'services:\n  wg-client: {}\n  mitmproxy:\n    image: mitmproxy/mitmproxy:latest\n' > "$proxy_dir/compose-proxy.yml"
+	# shellcheck source=composefile.bash
+	source "$SCT_LIBDIR/composefile.bash"
+	enable_netbird "$proxy_dir/compose-proxy.yml" "" "test-proxy"
+	echo '{"netbird_management_url":"http://localhost:33073"}' > "$HOME/.config/sandcat/settings.json"
+
+	run refresh_netbird_compose_from_settings
+	assert_success
+	assert_output --partial "NetBird settings changed"
+	assert_output --partial "no NB_MANAGEMENT_URL"
+	refute_output --partial "re-run init"
+
+	run refresh_netbird_compose_from_settings
+	assert_success
+	assert_output ""
+}
+
+@test "refresh_netbird_compose_from_settings rewrites DNS and management URL from settings" {
+	local proxy_dir="$PROJECT_DIR/.devcontainer/sandcat"
+	mkdir -p "$proxy_dir"
+	printf 'services: {}\n' > "$PROJECT_DIR/.devcontainer/compose-all.yml"
+	cp "$SCT_TEMPLATEDIR/devcontainer/sandcat/netbird.env" "$proxy_dir/netbird.env"
+	cat > "$proxy_dir/compose-proxy.yml" <<'YAML'
+services:
+  wg-client:
+    build:
+      context: .
+      dockerfile: Dockerfile.wg-client
+  mitmproxy:
+    image: mitmproxy/mitmproxy:latest
+YAML
+	echo '{"netbird_management_url":"https://netbird.example.com","netbird_dns_domain":"mesh.example"}' \
+		> "$HOME/.config/sandcat/settings.json"
+
+	# shellcheck source=composefile.bash
+	source "$SCT_LIBDIR/composefile.bash"
+	enable_netbird "$proxy_dir/compose-proxy.yml" "https://netbird.example.com" "test-proxy"
+
+	echo '{"netbird_dns_domain":"local.mesh","netbird_management_url":"https://local.example.com"}' \
+		> "$PROJECT_DIR/.sandcat/settings.local.json"
+
+	refresh_netbird_compose_from_settings
+
+	run yq -r '.services.mitmproxy.environment[] | select(test("^NETBIRD_DNS_DOMAIN="))' "$proxy_dir/compose-proxy.yml"
+	assert_output "NETBIRD_DNS_DOMAIN=local.mesh"
+	run yq -r '.services."wg-client".environment[] | select(test("^NETBIRD_DNS_DOMAIN="))' "$proxy_dir/compose-proxy.yml"
+	assert_output "NETBIRD_DNS_DOMAIN=local.mesh"
+	run yq -r '.services.mitmproxy.environment[] | select(test("^NB_MANAGEMENT_URL="))' "$proxy_dir/compose-proxy.yml"
+	assert_output "NB_MANAGEMENT_URL=https://local.example.com"
 }
 
 @test "netbird_read_setting uses SANDCAT_PROJECT_ROOT instead of PWD" {

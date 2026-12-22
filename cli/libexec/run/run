@@ -44,6 +44,7 @@ run() {
 
 	export_netbird_compose_env
 	export_netbird_management_url
+	refresh_netbird_compose_from_settings
 	export_agent_sandcat_mount
 
 	local rc=0

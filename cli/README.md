@@ -29,9 +29,10 @@ Options:
   traffic — including mesh traffic — is subject to mitmproxy network rules and
   secret substitution. Seeds `netbird_enrollment_key` and `netbird_api_token`
   in `~/.config/sandcat/settings.json`.
-- `--netbird-management-url` - Existing NetBird management server URL (requires
-  `--netbird`). Omit to use NetBird Cloud (`https://api.netbird.io`). Sandcat
-  does not create or start a management server; see
+- `--netbird-management-url` - Existing NetBird management server URL, or `cloud`
+  for NetBird Cloud (requires `--netbird`). When every other option is given as
+  a flag, omitting it keeps the server saved in user settings, or uses cloud if
+  none is saved. Sandcat does not create or start a management server; see
   [`docs/examples/netbird-server/`](../docs/examples/netbird-server/).
 - `--1password` - Deprecated alias for `--secret-provider 1password`
 - `--features` - Comma-separated optional non-provider features: `tui` (proxy console mode; prefer `--proxy tui`), `no-gitignore` (skip appending the `# Sandcat` block to the project's `.gitignore`; equivalent to `SANDCAT_GITIGNORE=false`), `strict-network` (project settings get network presets for the selected stacks instead of the allow-all-GET wildcard; equivalent to `SANDCAT_STRICT_NETWORK=true`)
@@ -271,76 +272,11 @@ docker build -f Dockerfile.mitmproxy \
   -t mitmproxy-netbird-test .
 ```
 
-### Setup
+### Setup and settings
 
-NetBird uses **two separate credentials**. Both go in `~/.config/sandcat/settings.json`
-(created by `sandcat init`; edit with `sandcat edit user-settings`):
-
-| Setting key | Used for | Where to get it |
-|-------------|----------|-----------------|
-| `netbird_enrollment_key` | Enrolling mitmproxy as a mesh peer (`NB_SETUP_KEY`); may be a literal or `op://` / `pass://` (resolved in the container) | NetBird dashboard → **Setup Keys** |
-| `netbird_api_token` | Used by mitmproxy for same-name replace and dns_label; may be a literal or `op://` / `pass://` (resolved in the container) | NetBird dashboard → **API Keys** (Personal Access Token) |
-| `netbird_management_url` | Management API and dashboard | Empty = cloud; otherwise your server URL |
-| `netbird_enrollment_management_url` | mitmproxy enrollment URL (container cannot use `localhost`) | Docker host LAN IP for a local server; see [docs/examples/netbird-server](../docs/examples/netbird-server/) |
-| `netbird_dns_domain` | Zone for mesh names (`<peer>.<zone>`). Written into compose as `NETBIRD_DNS_DOMAIN`; dnsmasq forwards only that zone to mitmproxy | Self-hosted server's DNS zone. Unset uses `netbird.selfhosted`. Cloud ignores this and uses `netbird.cloud` |
-
-Complete steps 1–4 below before enrollment. Container enrollment
-(`netbird_enrollment_key`) is separate from same-name replace and dns_label
-(`netbird_api_token`) — you need the API token even if the setup key is already
-in settings.
-
-1. Create a NetBird account at <https://app.netbird.io> or self-host the server.
-2. In the dashboard, create a **Setup Key** (for peer enrollment).
-3. In the dashboard, create an **API Key** / personal access token (for mitmproxy same-name replace and dns_label).
-4. Add both values to user settings:
-
-```json
-{
-  "netbird_enrollment_key": "your-setup-key-here",
-  "netbird_api_token": "your-api-token-here"
-}
-```
-
-Or edit interactively:
-
-```bash
-sandcat edit user-settings
-```
-
-`sandcat compose` and `sandcat run` read `netbird_enrollment_key` and
-`netbird_api_token` from **user** settings (`~/.config/sandcat/settings.json`)
-only — not from project `.sandcat/` files, which are bind-mounted into the
-agent. Environment variables `NB_SETUP_KEY` and `NB_API_TOKEN` override
-user settings when set. The agent mount is a filtered copy with those two
-keys stripped.
-
-### Management server
-
-Sandcat configures connection details; it does not create or lifecycle a
-NetBird management server.
-
-- **Cloud** — omit `--netbird-management-url` (defaults to `https://api.netbird.io`).
-- **Existing self-hosted** — pass `--netbird-management-url <http(s)://url>`.
-- **Run a local server yourself** — follow
-  [`docs/examples/netbird-server/`](../docs/examples/netbird-server/), then
-  point sandcat at it.
-
-Cloud peers are `*.netbird.cloud`. A self-hosted server uses `*.netbird.selfhosted`
-unless you set `netbird_dns_domain` in user settings to the server's zone.
-`sandcat init` prints that default when it applies. The zone is read from
-user settings only.
-
-```bash
-# Cloud
-sandcat init --agent claude --ide vscode --netbird --name myproject
-
-# Existing self-hosted management server
-sandcat init --agent claude --ide vscode --netbird \
-  --netbird-management-url https://netbird.example.com --name myproject
-```
-
-Interactive `sandcat init --netbird` (when other options are also prompted)
-offers cloud vs “I have a server running”.
+See [NetBird mesh](../docs/configuration/netbird.md) for setup, the settings
+keys, per-project overrides in `.sandcat/settings.local.json`, and what
+re-running `sandcat init` keeps.
 
 ## Optional mesh gateway (proxy-peer)
 

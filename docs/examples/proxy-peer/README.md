@@ -34,7 +34,7 @@ sequenceDiagram
   Op->>Dash: Groups sandcat-proxy and proxy-peer
   Op->>Dash: ACL sandcat-proxy to proxy-peer TCP 8080
   Op->>Dash: Delete Default All-All policy
-  Op->>Mitm: Layer 1 allow FQDN (settings + restart-proxy)
+  Op->>Mitm: Layer 1 allow FQDN (settings + sandcat restart)
   Mitm->>Gw: GET /hello
 ```
 
@@ -68,10 +68,11 @@ mitmproxy peer (`{project}-proxy`).
 ## 3. Layer 1 allow rule
 
 Merge [settings-proxy-peer.json](settings-proxy-peer.json) into the project's
-`.sandcat/settings.json`. Reload: `sandcat restart-proxy`.
+`.sandcat/settings.json`. Reload: `sandcat restart`.
 
-If the dashboard FQDN still has an IP suffix, put that FQDN in the Layer 1
-`host` field instead of `proxy-peer.netbird.selfhosted`.
+The example uses the default self-hosted zone. If the dashboard shows another
+FQDN (`proxy-peer.netbird.cloud`, your own zone, or a name with an IP suffix),
+use that FQDN in the Layer 1 `host` field and in the smoke test below.
 
 ## 4. Access control
 

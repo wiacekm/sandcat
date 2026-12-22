@@ -154,6 +154,19 @@ if libdir=$(_find_sct_libdir); then
 		_sct_init_log "warning: CLI refresh failed; using fallback .env"
 		_fallback_env
 	fi
+	# Same refresh as sandcat run: NetBird DNS zone and enrollment URL come
+	# from the current settings files, not the values init wrote. A failure
+	# keeps the init values and must not block the reopen.
+	if (
+		export SCT_LIBDIR="$libdir"
+		# shellcheck source=/dev/null
+		source "$SCT_LIBDIR/netbird.bash"
+		refresh_netbird_compose_from_settings
+	); then
+		_sct_init_log "checked NetBird compose settings"
+	else
+		_sct_init_log "warning: NetBird compose refresh failed; keeping init values"
+	fi
 else
 	_sct_init_log "sandcat CLI not found; using fallback .env"
 	_fallback_env
