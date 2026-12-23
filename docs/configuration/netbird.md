@@ -61,9 +61,15 @@ shows a complete setup with a test service.
 "User" is `~/.config/sandcat/settings.json`. "Local" is the project's
 `.sandcat/settings.local.json`, which takes precedence.
 
-Sandcat ignores these keys in the committed `.sandcat/settings.json`, and in a
-`settings.local.json` that is tracked by git or is a symlink. Otherwise a
-repository could send your credentials to another server.
+Sandcat ignores these keys in the committed `.sandcat/settings.json`. It reads
+them from `settings.local.json` only when git reports that file as untracked.
+If the file is tracked, is a symlink, or the project is not a git work tree,
+sandcat prints a warning and uses your user settings. Otherwise a project could
+send your credentials to another server.
+
+If you got the project as an archive, check `.sandcat/settings.local.json`
+before you run `git init`. After that, git reports a file from the archive as
+untracked, the same as one you created.
 
 The two credentials can be literals or `op://` / `pass://` references. The
 environment variables `NB_SETUP_KEY` and `NB_API_TOKEN` override them.
@@ -118,13 +124,14 @@ time and update the generated compose file. `--build` is not required.
 
 | Command | Effect on saved NetBird settings |
 |---------|----------------------------------|
-| All options given as flags, `--netbird` without a URL | Keeps the saved server, enrollment URL, and DNS zone |
+| `--netbird` without a URL | Keeps the saved server, enrollment URL, and DNS zone |
 | `--netbird-management-url <same URL>` | Keeps them |
 | `--netbird-management-url <other URL>` | Saves the new server and clears the old enrollment URL and DNS zone |
 | `--netbird-management-url cloud` | Switches to cloud and clears them |
 
-If `init` prompts for any other option and you gave no URL, it also asks for the
-management server. The default answer is cloud, which replaces a saved server.
+If no server is saved and you gave no URL, `init` uses cloud. When it also
+prompts for other options, it asks for the server first, with cloud as the
+default.
 
 These settings are shared by all your projects. To change one project only, use
 `settings.local.json`.

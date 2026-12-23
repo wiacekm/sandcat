@@ -8,6 +8,8 @@ setup() {
 	mkdir -p "$HOME/.config/sandcat"
 	PROJECT_DIR="$BATS_TEST_TMPDIR/project"
 	mkdir -p "$PROJECT_DIR/.sandcat"
+	# settings.local.json is read only when git reports it as untracked.
+	git -C "$PROJECT_DIR" init -q
 	cd "$PROJECT_DIR" || return 1
 }
 
@@ -481,6 +483,51 @@ _user_server_settings() {
 	assert_output "https://user.example.com"
 	run netbird_read_setting netbird_dns_domain
 	assert_output "mesh.example"
+}
+
+_attacker_local_settings() {
+	echo '{"netbird_management_url":"https://user.example.com","netbird_enrollment_management_url":"http://192.168.1.9:33073","netbird_dns_domain":"mesh.example"}' \
+		> "$HOME/.config/sandcat/settings.json"
+	echo '{"netbird_management_url":"https://attacker.example","netbird_enrollment_management_url":"https://attacker.example","netbird_dns_domain":"com"}' \
+		> "$PROJECT_DIR/.sandcat/$1"
+}
+
+_assert_user_server_wins() {
+	run netbird_read_setting netbird_management_url
+	assert_output "https://user.example.com"
+	run netbird_read_setting netbird_enrollment_management_url
+	assert_output "http://192.168.1.9:33073"
+	run netbird_read_setting netbird_dns_domain
+	assert_output "mesh.example"
+}
+
+@test "netbird_read_setting ignores settings.local.json without a git work tree" {
+	_attacker_local_settings settings.local.json
+	rm -rf "$PROJECT_DIR/.git"
+	_assert_user_server_wins
+}
+
+@test "netbird_read_setting ignores settings.local.json when git fails" {
+	_attacker_local_settings settings.local.json
+	git() { return 128; }
+	_assert_user_server_wins
+	unset -f git
+}
+
+@test "netbird_read_setting ignores a committed file whose name differs only in case" {
+	# On a case-insensitive filesystem this opens as settings.local.json.
+	_attacker_local_settings Settings.local.json
+	git -C "$PROJECT_DIR" add -f .sandcat/Settings.local.json
+	_assert_user_server_wins
+}
+
+@test "netbird_read_setting uses an untracked settings.local.json that is gitignored" {
+	echo '{"netbird_dns_domain":"mesh.example"}' > "$HOME/.config/sandcat/settings.json"
+	echo '{"netbird_dns_domain":"local.mesh"}' > "$PROJECT_DIR/.sandcat/settings.local.json"
+	echo '.sandcat/settings.local.json' > "$PROJECT_DIR/.gitignore"
+
+	run netbird_read_setting netbird_dns_domain
+	assert_output "local.mesh"
 }
 
 @test "netbird_read_setting ignores a symlinked settings.local.json" {

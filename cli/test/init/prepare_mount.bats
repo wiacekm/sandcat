@@ -85,6 +85,7 @@ services:
 YAML
 	echo '{"netbird_management_url":"https://netbird.example.com"}' >"$HOME/.config/sandcat/settings.json"
 	echo '{"netbird_dns_domain":"local.mesh"}' >"$PROJECT/.sandcat/settings.local.json"
+	git -C "$PROJECT" init -q
 
 	cd "$PROJECT"
 	SCT_LIBDIR="$SCT_LIBDIR" PATH="$real_yq_dir:$STUB_BIN:/usr/bin:/bin" \

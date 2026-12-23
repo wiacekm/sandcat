@@ -444,6 +444,7 @@ EOF
 		>"$SCT_HOME_DIR/settings.json"
 	mkdir -p "$PROJECT_DIR/.sandcat"
 	echo '{"netbird_management_url":"https://other.example"}' >"$PROJECT_DIR/.sandcat/settings.local.json"
+	git -C "$PROJECT_DIR" init -q
 	cd "$PROJECT_DIR"
 	unset -f prompt_netbird_enrollment_url
 	prompt_netbird_enrollment_url() { echo "prompted" >"$BATS_TEST_TMPDIR/prompted"; }
@@ -451,6 +452,50 @@ EOF
 	maybe_prompt_enrollment_url "$SCT_HOME_DIR/settings.json" "http://localhost:33073"
 
 	assert [ ! -e "$BATS_TEST_TMPDIR/prompted" ]
+}
+
+# The documented `init --agent --ide --netbird --name` command: every other
+# option is prompted for, and each prompt gets the default answer.
+_init_netbird_with_prompts() {
+	unset -f read_line select_option select_multiple
+	read_line() { echo "$*" >>"$BATS_TEST_TMPDIR/prompts"; }
+	select_option() { echo none; }
+	select_multiple() { :; }
+	stub settings "$PROJECT_DIR/.sandcat/settings.json claude vscode : :"
+	stub devcontainer ":"
+
+	run init --agent claude --ide vscode --netbird --name test --path "$PROJECT_DIR"
+}
+
+@test "init --netbird keeps the saved server when init prompts for other options" {
+	printf '%s\n' '{"netbird_management_url":"http://localhost:33073","netbird_enrollment_management_url":"http://192.168.1.9:33073","netbird_dns_domain":"mesh.example"}' \
+		>"$SCT_HOME_DIR/settings.json"
+
+	_init_netbird_with_prompts
+	assert_success
+	refute_output --partial "NetBird management server [cloud]"
+	assert_output --partial "Management server: http://localhost:33073"
+	run yq -r '.netbird_management_url, .netbird_enrollment_management_url, .netbird_dns_domain' "$SCT_HOME_DIR/settings.json"
+	assert_output "http://localhost:33073
+http://192.168.1.9:33073
+mesh.example"
+}
+
+@test "init --netbird asks for the server when init prompts and none is saved" {
+	_init_netbird_with_prompts
+	assert_success
+	assert_output --partial "NetBird management server [cloud]"
+	assert_output --partial "Management server: cloud (https://api.netbird.io)"
+}
+
+@test "init --netbird keeps the saved server when user settings are a symlink" {
+	printf '%s\n' '{"netbird_management_url":"https://netbird.example.com"}' >"$BATS_TEST_TMPDIR/dotfiles.json"
+	ln -s "$BATS_TEST_TMPDIR/dotfiles.json" "$SCT_HOME_DIR/settings.json"
+
+	_init_netbird_with_prompts
+	assert_success
+	run yq -r '.netbird_management_url' "$SCT_HOME_DIR/settings.json"
+	assert_output "https://netbird.example.com"
 }
 
 @test "init --netbird treats a saved management URL of cloud as cloud" {

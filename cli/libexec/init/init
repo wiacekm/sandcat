@@ -518,9 +518,24 @@ init() {
 			' "$user_settings"
 		fi
 
+		local saved_management_url=""
+		if [[ -f "$user_settings" ]]; then
+			saved_management_url=$(yq -r '.netbird_management_url // ""' "$user_settings")
+		fi
+
 		if [[ "$netbird_management_url_provided" == "true" ]]; then
 			netbird_clear_server_scoped_settings_unless_same_server "$user_settings" "$netbird_management_url"
 			persist_netbird_management_url "$user_settings" "$netbird_management_url"
+			if [[ "$init_prompted" == "true" ]]; then
+				maybe_prompt_enrollment_url "$user_settings" "$netbird_management_url"
+			fi
+		elif [[ -n "$saved_management_url" ]]; then
+			# Without --netbird-management-url a saved server is kept, whether
+			# or not init prompted for unrelated options. Re-running init must
+			# not wipe the enrollment URL or the DNS domain.
+			echo "Keeping the saved NetBird management server: $saved_management_url" | info
+			netbird_management_url="$saved_management_url"
+			[[ "$netbird_management_url" == "cloud" ]] && netbird_management_url=""
 			if [[ "$init_prompted" == "true" ]]; then
 				maybe_prompt_enrollment_url "$user_settings" "$netbird_management_url"
 			fi
@@ -549,7 +564,6 @@ init() {
 			case "$netbird_server_selection" in
 			cloud)
 				netbird_management_url=""
-				netbird_clear_server_scoped_settings_unless_same_server "$user_settings" ""
 				;;
 			existing)
 				while true; do
@@ -558,24 +572,12 @@ init() {
 						echo "URL is required" | error
 						continue
 					fi
-					netbird_clear_server_scoped_settings_unless_same_server "$user_settings" "$netbird_management_url"
 					persist_netbird_management_url "$user_settings" "$netbird_management_url"
 					maybe_prompt_enrollment_url "$user_settings" "$netbird_management_url"
 					break
 				done
 				;;
 			esac
-		else
-			# Fully flagged `--netbird` without `--netbird-management-url`
-			# keeps a management server already saved in user settings.
-			# Cloud is the default only when none is saved. Re-running init
-			# must not wipe the enrollment URL or the DNS domain.
-			local saved_management_url=""
-			if [[ -f "$user_settings" && ! -L "$user_settings" ]]; then
-				saved_management_url=$(yq -r '.netbird_management_url // ""' "$user_settings" 2>/dev/null || true)
-				[[ "$saved_management_url" == "null" || "$saved_management_url" == "cloud" ]] && saved_management_url=""
-			fi
-			netbird_management_url="$saved_management_url"
 		fi
 
 		persist_netbird_management_url "$user_settings" "$netbird_management_url"

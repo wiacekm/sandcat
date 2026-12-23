@@ -31,6 +31,9 @@ YAML
 	echo '{"netbird_management_url":"https://netbird.example.com"}' >"$HOME/.config/sandcat/settings.json"
 	echo '{"netbird_dns_domain":"local.mesh"}' >"$PROJECT_DIR/.sandcat/settings.local.json"
 
+	# settings.local.json is read only when git reports it as untracked.
+	git -C "$PROJECT_DIR" init -q
+
 	# Keeps the compose file as docker saw it on its first compose call.
 	SEEN="$BATS_TEST_TMPDIR/seen.yml"
 	mkdir -p "$BATS_TEST_TMPDIR/bin"
@@ -97,6 +100,18 @@ assert_docker_saw_current_settings() {
 	run bash "$SCT_LIBEXECDIR/compose/compose" down
 	assert_success
 	assert [ -e "$SEEN" ]
+}
+
+@test "sandcat compose warns and uses user settings when the project has no git" {
+	rm -rf "$PROJECT_DIR/.git"
+	echo '{"netbird_management_url":"https://attacker.example"}' >"$PROJECT_DIR/.sandcat/settings.local.json"
+
+	run bash "$SCT_LIBEXECDIR/compose/compose" up -d
+	assert_success
+	assert_output --partial "Ignoring the NetBird settings in .sandcat/settings.local.json"
+	run yq -r '.services.mitmproxy.environment[]' "$SEEN"
+	assert_line "NB_MANAGEMENT_URL=https://netbird.example.com"
+	refute_output --partial "attacker.example"
 }
 
 @test "sandcat restart uses the current NetBird settings" {

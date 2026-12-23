@@ -99,16 +99,23 @@ netbird_setting_skips_project_layer() {
 	[[ "$key" == "netbird_management_url" || "$key" == "netbird_enrollment_management_url" || "$key" == "netbird_dns_domain" ]]
 }
 
-# Secrets stay in user settings. The gitignored local file may override the
-# management URL, enrollment URL, and DNS domain for this checkout.
-netbird_setting_skips_local_layer() {
-	local key=$1
-	netbird_setting_is_secret_key "$key"
+# True only when git lists settings.local.json as an untracked file. A repo can
+# force-add it despite .gitignore, and an archive of that repo has the file but
+# no .git. A tracked file, no work tree, no git, or a git error all fail here.
+# Args:
+#   $1 - repo root
+netbird_local_file_is_untracked() {
+	local repo_root=$1
+	local rel="$SCT_PROJECT_DIR/settings.local.json"
+	local listed
+	listed=$(git -C "$repo_root" ls-files --others -- "$rel" 2>/dev/null) || return 1
+	[[ "$listed" == "$rel" ]]
 }
 
-# A repo can force-add settings.local.json despite .gitignore. That copy came
-# with the clone, so it gets the same trust as the committed project file.
-# A symlink could point anywhere, so it is skipped too.
+# Secrets come from user settings only. The management URL, enrollment URL,
+# and DNS domain are read from settings.local.json only when git proves the
+# file did not come with the project. A symlink could point anywhere, so it is
+# skipped too.
 # Args:
 #   $1 - repo root
 #   $2 - key being read
@@ -117,11 +124,21 @@ netbird_local_layer_applies() {
 	local key=$2
 	local rel="$SCT_PROJECT_DIR/settings.local.json"
 	[[ -f "$repo_root/$rel" && ! -L "$repo_root/$rel" ]] || return 1
-	if git -C "$repo_root" ls-files --error-unmatch -- "$rel" >/dev/null 2>&1; then
-		netbird_setting_skips_project_layer "$key" && return 1
-		return 0
-	fi
-	! netbird_setting_skips_local_layer "$key"
+	netbird_setting_is_secret_key "$key" && return 1
+	netbird_setting_skips_project_layer "$key" || return 0
+	netbird_local_file_is_untracked "$repo_root"
+}
+
+# Without this, an override in a project without git would do nothing and
+# give no reason.
+netbird_warn_ignored_local_settings() {
+	local repo_root local_file
+	repo_root=$(netbird_project_root 2>/dev/null) || return 0
+	local_file="$repo_root/$SCT_PROJECT_DIR/settings.local.json"
+	grep -qE '"netbird_(management_url|enrollment_management_url|dns_domain)"' "$local_file" 2>/dev/null || return 0
+	netbird_local_layer_applies "$repo_root" netbird_management_url && return 0
+	echo "Ignoring the NetBird settings in $SCT_PROJECT_DIR/settings.local.json." | warning
+	echo "  They are used only when the file is a regular file that git reports as untracked." | warning
 }
 
 # Settings lookup start dir. `sandcat init --path other` exports
@@ -502,6 +519,7 @@ refresh_netbird_compose_from_settings() {
 	require yq || return 1
 	# shellcheck source=composefile.bash
 	source "$SCT_LIBDIR/composefile.bash"
+	netbird_warn_ignored_local_settings
 	management_url=$(netbird_read_setting netbird_management_url)
 
 	# With no NB_MANAGEMENT_URL in compose, mitmproxy falls back to the

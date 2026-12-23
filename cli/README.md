@@ -30,9 +30,8 @@ Options:
   secret substitution. Seeds `netbird_enrollment_key` and `netbird_api_token`
   in `~/.config/sandcat/settings.json`.
 - `--netbird-management-url` - Existing NetBird management server URL, or `cloud`
-  for NetBird Cloud (requires `--netbird`). When every other option is given as
-  a flag, omitting it keeps the server saved in user settings, or uses cloud if
-  none is saved. Sandcat does not create or start a management server; see
+  for NetBird Cloud (requires `--netbird`). Omitting it keeps the server saved in
+  user settings. If none is saved, init asks or uses cloud. Sandcat does not create or start a management server; see
   [`docs/examples/netbird-server/`](../docs/examples/netbird-server/).
 - `--1password` - Deprecated alias for `--secret-provider 1password`
 - `--features` - Comma-separated optional non-provider features: `tui` (proxy console mode; prefer `--proxy tui`), `no-gitignore` (skip appending the `# Sandcat` block to the project's `.gitignore`; equivalent to `SANDCAT_GITIGNORE=false`), `strict-network` (project settings get network presets for the selected stacks instead of the allow-all-GET wildcard; equivalent to `SANDCAT_STRICT_NETWORK=true`)
