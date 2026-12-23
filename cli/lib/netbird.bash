@@ -35,7 +35,7 @@ netbird_read_setting() {
 			layers+=("$repo_root/$SCT_PROJECT_DIR/settings.json")
 		fi
 		if netbird_local_layer_applies "$repo_root" "$key"; then
-			layers+=("$repo_root/$SCT_PROJECT_DIR/settings.local.json")
+			layers+=("$(netbird_local_settings_file "$repo_root")")
 		fi
 	fi
 
@@ -58,6 +58,20 @@ netbird_read_setting() {
 	printf '%s' "$value"
 }
 
+# Settings that settings.local.json may override for one checkout. They decide
+# where credentials are sent and which zone goes to the mesh, so a file that
+# came with the project must not set them.
+NETBIRD_LOCAL_OVERRIDE_KEYS=(
+	netbird_management_url
+	netbird_enrollment_management_url
+	netbird_dns_domain
+)
+
+# Args: $1 - repo root
+netbird_local_settings_file() {
+	printf '%s' "$1/$SCT_PROJECT_DIR/settings.local.json"
+}
+
 # Settings that describe one management server and mean nothing for another.
 netbird_setting_is_server_scoped() {
 	local key=$1
@@ -70,7 +84,7 @@ netbird_local_server_differs() {
 	local repo_root local_file user_file local_url user_url=""
 	repo_root=$(netbird_project_root 2>/dev/null) || return 1
 	netbird_local_layer_applies "$repo_root" netbird_management_url || return 1
-	local_file="$repo_root/$SCT_PROJECT_DIR/settings.local.json"
+	local_file=$(netbird_local_settings_file "$repo_root")
 	user_file="$(sct_home)/settings.json"
 	grep -q '"netbird_management_url"' "$local_file" 2>/dev/null || return 1
 	require yq || return 1
@@ -89,14 +103,16 @@ netbird_setting_is_secret_key() {
 	[[ "$key" == "netbird_api_token" || "$key" == "netbird_enrollment_key" ]]
 }
 
-# Management URLs decide where the token and setup key are sent. A committed
-# project file must not be able to point them at another server.
+# Keys never read from the committed project file: the credentials, and the
+# settings in NETBIRD_LOCAL_OVERRIDE_KEYS.
 netbird_setting_skips_project_layer() {
 	local key=$1
+	local override_key
 	netbird_setting_is_secret_key "$key" && return 0
-	# The DNS zone decides which names dnsmasq sends to the mesh resolver.
-	# A committed project file must not be able to widen that to a public suffix.
-	[[ "$key" == "netbird_management_url" || "$key" == "netbird_enrollment_management_url" || "$key" == "netbird_dns_domain" ]]
+	for override_key in "${NETBIRD_LOCAL_OVERRIDE_KEYS[@]}"; do
+		[[ "$key" == "$override_key" ]] && return 0
+	done
+	return 1
 }
 
 # True only when git lists settings.local.json as an untracked file. A repo can
@@ -106,8 +122,9 @@ netbird_setting_skips_project_layer() {
 #   $1 - repo root
 netbird_local_file_is_untracked() {
 	local repo_root=$1
-	local rel="$SCT_PROJECT_DIR/settings.local.json"
-	local listed
+	local rel listed
+	rel=$(netbird_local_settings_file "$repo_root")
+	rel=${rel#"$repo_root"/}
 	listed=$(git -C "$repo_root" ls-files --others -- "$rel" 2>/dev/null) || return 1
 	[[ "$listed" == "$rel" ]]
 }
@@ -122,8 +139,9 @@ netbird_local_file_is_untracked() {
 netbird_local_layer_applies() {
 	local repo_root=$1
 	local key=$2
-	local rel="$SCT_PROJECT_DIR/settings.local.json"
-	[[ -f "$repo_root/$rel" && ! -L "$repo_root/$rel" ]] || return 1
+	local local_file
+	local_file=$(netbird_local_settings_file "$repo_root")
+	[[ -f "$local_file" && ! -L "$local_file" ]] || return 1
 	netbird_setting_is_secret_key "$key" && return 1
 	netbird_setting_skips_project_layer "$key" || return 0
 	netbird_local_file_is_untracked "$repo_root"
@@ -132,10 +150,15 @@ netbird_local_layer_applies() {
 # Without this, an override in a project without git would do nothing and
 # give no reason.
 netbird_warn_ignored_local_settings() {
-	local repo_root local_file
+	local repo_root local_file key found=false
 	repo_root=$(netbird_project_root 2>/dev/null) || return 0
-	local_file="$repo_root/$SCT_PROJECT_DIR/settings.local.json"
-	grep -qE '"netbird_(management_url|enrollment_management_url|dns_domain)"' "$local_file" 2>/dev/null || return 0
+	local_file=$(netbird_local_settings_file "$repo_root")
+	for key in "${NETBIRD_LOCAL_OVERRIDE_KEYS[@]}"; do
+		if grep -q "\"$key\"" "$local_file" 2>/dev/null; then
+			found=true
+		fi
+	done
+	[[ "$found" == "true" ]] || return 0
 	netbird_local_layer_applies "$repo_root" netbird_management_url && return 0
 	echo "Ignoring the NetBird settings in $SCT_PROJECT_DIR/settings.local.json." | warning
 	echo "  They are used only when the file is a regular file that git reports as untracked." | warning
@@ -165,7 +188,7 @@ netbird_read_setting_json() {
 			layers+=("$repo_root/$SCT_PROJECT_DIR/settings.json")
 		fi
 		if netbird_local_layer_applies "$repo_root" "$key"; then
-			layers+=("$repo_root/$SCT_PROJECT_DIR/settings.local.json")
+			layers+=("$(netbird_local_settings_file "$repo_root")")
 		fi
 	fi
 	for file in "${layers[@]}"; do

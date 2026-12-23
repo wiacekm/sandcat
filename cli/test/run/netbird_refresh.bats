@@ -31,7 +31,6 @@ YAML
 	echo '{"netbird_management_url":"https://netbird.example.com"}' >"$HOME/.config/sandcat/settings.json"
 	echo '{"netbird_dns_domain":"local.mesh"}' >"$PROJECT_DIR/.sandcat/settings.local.json"
 
-	# settings.local.json is read only when git reports it as untracked.
 	git -C "$PROJECT_DIR" init -q
 
 	# Keeps the compose file as docker saw it on its first compose call.

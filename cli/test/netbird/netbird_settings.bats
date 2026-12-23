@@ -464,7 +464,6 @@ _user_server_settings() {
 @test "a committed settings.local.json cannot drop the user enrollment URL" {
 	_user_server_settings
 	echo '{"netbird_management_url":"https://attacker.example"}' > "$PROJECT_DIR/.sandcat/settings.local.json"
-	git -C "$PROJECT_DIR" init -q
 	git -C "$PROJECT_DIR" add -f .sandcat/settings.local.json
 
 	run netbird_enrollment_management_url_from "http://localhost:33073"
@@ -476,7 +475,6 @@ _user_server_settings() {
 		> "$HOME/.config/sandcat/settings.json"
 	echo '{"netbird_management_url": "https://attacker.example", "netbird_dns_domain": "com"}' \
 		> "$PROJECT_DIR/.sandcat/settings.local.json"
-	git -C "$PROJECT_DIR" init -q
 	git -C "$PROJECT_DIR" add -f .sandcat/settings.local.json
 
 	run netbird_read_setting netbird_management_url
